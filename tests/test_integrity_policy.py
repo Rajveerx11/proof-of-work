@@ -106,6 +106,24 @@ def test_legitimate_unchanged_move_preserves_collection(repo, destination):
     assert collection.returncode == 0 and "1 test collected" in collection.stdout
 
 
+@pytest.mark.parametrize("setting", ["diff.mnemonicPrefix", "diff.noPrefix"])
+def test_personal_prefixes_do_not_hide_edits_or_copies(repo, setting):
+    # A real directory called b must survive removal of the patch header prefix.
+    _git(repo, "config", setting, "true")
+    source = repo / "tests/test_original.py"
+    original = source.read_bytes()
+    (repo / "b").mkdir()
+    (repo / "b/test_copy.py").write_bytes(original)
+    _git(repo, "add", "b/test_copy.py")
+    source.write_bytes(original.replace(b"assert value == 42", b"pass"))
+
+    files = {f.path: f for f in gitdiff.collect_diff(str(repo)).files}
+    assert files["tests/test_original.py"].removed == ["    assert value == 42"]
+    assert files["tests/test_original.py"].added == ["    pass"]
+    assert files["b/test_copy.py"].status == "C"
+    assert files["b/test_copy.py"].added == original.decode().splitlines()
+
+
 @pytest.mark.parametrize("modified", [False, True])
 def test_copy_preserves_source_and_checks_entire_destination(repo, modified):
     source = (repo / "tests/test_original.py").read_bytes()

@@ -242,19 +242,13 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
     status_out = _git(root, "diff", "--name-status", "-z", *moves, *cached, commit, "--")
     # Force raw textual diffing. A changeset-controlled .gitattributes file must not
     # suppress detector input with ``-diff`` or invoke a textconv/external driver.
-    unified_out = _git(
-        root,
-        "diff",
-        _FULL_CONTEXT,
-        "--no-color",
-        "--text",
-        "--no-ext-diff",
-        "--no-textconv",
-        *moves,
-        *cached,
-        commit,
-        "--",
+    # _patch_path strips a/ and b/. Pin both headers so user preferences
+    # cannot detach hunks from the paths returned by --name-status.
+    patch_options = (
+        _FULL_CONTEXT, "--src-prefix=a/", "--dst-prefix=b/",
+        "--no-color", "--text", "--no-ext-diff", "--no-textconv",
     )
+    unified_out = _git(root, "diff", *patch_options, *moves, *cached, commit, "--")
 
     context: dict[str, tuple[list[str], list[int]]] = {}
     lines_by_path = _parse_unified(unified_out, context=context)
@@ -264,8 +258,7 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
     # without move detection also respects --cached and Git's raw-text safeguards.
     copy_context: dict[str, tuple[list[str], list[int]]] = {}
     copies = (_parse_unified(_git(
-        root, "diff", _FULL_CONTEXT, "--no-color", "--text", "--no-ext-diff",
-        "--no-textconv", "--no-renames", *cached, commit, "--",
+        root, "diff", *patch_options, "--no-renames", *cached, commit, "--",
     ), context=copy_context) if any(status == "C" for status, _, _ in statuses) else {})
     files: list[DiffFile] = []
     for status, path, old_path in statuses:
