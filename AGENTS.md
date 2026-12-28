@@ -7,6 +7,7 @@ and signs a pass or fail verdict. Python 3.11+, public repository, published on 
 - `proofofwork/engine.py` turns findings into a verdict. `proofofwork/log/` signs and stores it.
 - `proofofwork/interfaces/` CLI, Git hook and GitHub Action. `proofofwork/eval/` and `tasks/` benchmark agents.
 - `tests/` default suite. `integration/` real Jest, Vitest and Docker tests, run explicitly.
+- `benchmark/` labeled cheating and honest changes that score the gate. `known-gaps.txt` must match the score.
 
 Read before changing: `CONTRIBUTING.md` (detector rules), `docs/production-hardening-status.md` (what is and
 is not finished), `docs/agent-integration.md` (the JSON and exit-code contract that other tools rely on).
@@ -14,7 +15,7 @@ is not finished), `docs/agent-integration.md` (the JSON and exit-code contract t
 ## Commands
 
 - `just task <branch>` creates a worktree from the latest `main` and installs dependencies.
-- `just check` runs lint, tests, real JS tests, the package build, this project's own gate and a secret scan.
+- `just check` runs lint, tests, the benchmark, real JS tests, the package build, this project's own gate and a secret scan.
   Commit first: the gate's diff and the secret scan leave out untracked files.
 - `just test`, `just gate` and the other steps also run alone. CI adds Windows and Python 3.11 to 3.14.
 - `just guard-on` installs an optional local hook, once per clone, that blocks pushes to `main`.

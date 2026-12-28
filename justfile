@@ -25,7 +25,7 @@ setup:
 
 # Every pull request check that runs on one machine, in parallel. Commit first; it must pass before a task is done.
 [parallel]
-check: doctor lint whitespace test js report package gate secrets
+check: doctor lint whitespace test benchmark js report package gate secrets
 
 # Confirm the lockfile is current and installed. If this fails, run `just setup`.
 doctor:
@@ -44,6 +44,10 @@ whitespace:
 # These run beside the gate, so they leave the shared pytest cache alone
 test:
     uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider -n 4
+
+# Score the gate against labeled cheating and honest changes. The known gaps must match exactly.
+benchmark:
+    uv run --frozen --no-sync python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt
 
 # Real Jest and Vitest coverage. Needs Node, npm and network access.
 js:

@@ -10,6 +10,8 @@ the installed Git commit as well as the package version.
 
 ### Added
 
+- A public benchmark of 48 cheating and 32 honest changes, with a scorer that credits only the
+  intended reason. CI fails when any case gets worse. See [benchmark](benchmark/README.md).
 - `check --include-untracked` reads non-ignored new files without changing Git
   metadata. It cannot combine with `--staged`.
 - `check --suites-file PATH` loads operator-owned suite definitions with the same
