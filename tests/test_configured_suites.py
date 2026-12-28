@@ -210,8 +210,8 @@ def test_missing_requirements_fail_closed_and_retain_ids(node_repo, overrides, e
 
 def test_actual_node_timeout_fails_closed(node_repo):
     write_config(node_repo, [suite(argv=["node", "-e",
-                                       "console.log('waiting'); setTimeout(() => {}, 10000)"],
-                                  timeout=1), suite("second")])
+                                       "console.log('waiting'); setTimeout(() => {}, 30000)"],
+                                  timeout=5), suite("second")])  # Node can need seconds to start
     base = commit(node_repo)
     verdict = check(node_repo, suite_base=base)
     assert not verdict.passed
