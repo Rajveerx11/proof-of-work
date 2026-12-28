@@ -37,6 +37,11 @@ uv run --frozen pytest -q     # CI: Linux + Windows x Python 3.11–3.14
 uv run --frozen ruff check .  # use the project-pinned lint tool
 ```
 
+With [just](https://just.systems) and [gitleaks](https://github.com/gitleaks/gitleaks), or
+[mise](https://mise.jdx.dev) to install both, `just check` runs those two plus the real JavaScript tests,
+the package build, a secret scan and this project's own gate. It takes under a minute on a recent laptop.
+Coding agents start with [AGENTS.md](AGENTS.md).
+
 Requires Python 3.11+, [uv](https://docs.astral.sh/uv/), and Node.js 24 for the
 JavaScript/TypeScript corpus and configured-suite integration tests. CI installs
 Node explicitly on both operating systems. See [installation and checkout
