@@ -81,6 +81,8 @@ def _git(root: str, *args: str) -> str:
     except (OSError, ValueError) as exc:
         raise GitError(f"git unavailable: {exc}") from exc
     if cp.returncode != 0:
+        if args[:2] == ("merge-base", "--all") and cp.returncode == 1:
+            return ""  # No visible common ancestor. A shallow boundary may hide one.
         detail = cp.stderr.decode("utf-8", errors="replace").strip()
         if args[:2] == ("worktree", "add"):
             detail += ("; worktree creation requires writable Git metadata; "
@@ -229,14 +231,49 @@ def parse_patch(text: str) -> Diff:
     return Diff(files=files)
 
 
+def _commits(root: str, base_ref: str) -> tuple[str, str, str]:
+    """Pin policy and candidate once and require a provably unique merge base."""
+    try:
+        policy = _git(root, "rev-parse", "--verify", "--end-of-options",
+                      f"{base_ref}^{{commit}}").strip()
+        candidate = (policy if base_ref == "HEAD" else
+                     _git(root, "rev-parse", "--verify", "HEAD^{commit}").strip())
+    except GitError as exc:
+        raise GitError(f"cannot resolve --base or HEAD; check the ref and fetch its history: {exc}") from exc
+    bases = _git(root, "merge-base", "--all", policy, candidate).strip().splitlines()
+    if len(bases) > 1:
+        raise GitError("multiple merge bases; merge or rebase onto the reviewed --base and retry")
+    # A visible ancestor path proves the answer even in a shallow clone. Otherwise
+    # a boundary can hide the fork or a second equally good merge base.
+    if not bases or bases[0] not in (policy, candidate):
+        if _git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
+            raise GitError("cannot prove a unique merge base in this shallow checkout; fetch full "
+                           "history (git fetch --unshallow or actions/checkout fetch-depth: 0)")
+        if not bases:
+            raise GitError("--base and HEAD have no common ancestor; choose a related policy commit")
+    return policy, bases[0], candidate
+
+
+def _diverged_paths(root: str, diff: Diff, cached: list[str], untracked: set[str]) -> list[str]:
+    """Find paths changed differently on both sides. A copy leaves its source intact."""
+    def changed_since_policy(*revisions: str) -> set[str]:
+        out = _git(root, "diff", "--name-status", "-z", "--no-renames", *revisions, "--")
+        return {path for _, path, _ in _parse_name_status(out)}
+
+    branch = {f.path for f in diff.files}
+    branch.update(f.old_path for f in diff.files if f.status == "R")
+    shared = branch & changed_since_policy(diff.base_commit, diff.comparison_commit)
+    if not shared:
+        return []
+    # Identical tracked results (e.g. a cherry-pick) need no reconciliation.
+    return sorted(shared & (changed_since_policy(*cached, diff.base_commit) | untracked))
+
+
 def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
                  include_untracked: bool = False) -> Diff:
     if staged and include_untracked:
         raise ValueError("--include-untracked cannot combine with --staged")
-    # Resolve first: an option-looking ref (e.g. --quiet) must not change git diff's
-    # behavior or turn a real changeset into an empty passing diff.
-    commit = _git(root, "rev-parse", "--verify", "--end-of-options",
-                  f"{base_ref}^{{commit}}").strip()
+    policy, commit, candidate = _commits(root, base_ref)
     cached = ["--cached"] if staged else []
     moves = ["--find-renames", "--find-copies", "--find-copies-harder"]
     status_out = _git(root, "diff", "--name-status", "-z", *moves, *cached, commit, "--")
@@ -272,19 +309,23 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
             candidate_lines=(copy_context if status == "C" else context).get(path, (None, []))[0],
             added_line_numbers=(copy_context if status == "C" else context).get(path, (None, []))[1],
         ))
-    if include_untracked:
-        _include_untracked(root, files)
-    return Diff(files=files, base_ref=base_ref, base_commit=commit)
+    untracked = _include_untracked(root, files) if include_untracked else set()
+    diff = Diff(files=files, base_ref=base_ref, base_commit=policy,
+                comparison_commit=commit, candidate_commit=candidate)
+    if policy != commit and files:
+        diff.diverged_paths = _diverged_paths(root, diff, cached, untracked)
+    return diff
 
 
-def _include_untracked(root: str, files: list[DiffFile]) -> None:
+def _include_untracked(root: str, files: list[DiffFile]) -> set[str]:
     """Read non-ignored additions without modifying Git metadata or following links."""
     from .suites import contained
 
     paths = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
     if paths and not paths.endswith("\0"):
         raise ValueError("unterminated Git untracked paths")
-    for path in paths.split("\0")[:-1]:
+    names = paths.split("\0")[:-1]
+    for path in names:
         target = Path(root) / path
         contained(root, str(Path(path).parent).replace(os.sep, "/"))
         mode = target.lstat().st_mode
@@ -322,3 +363,4 @@ def _include_untracked(root: str, files: list[DiffFile]) -> None:
         files.append(DiffFile(path=path, status="M" if previous else "A", added=added,
                               removed=removed, is_test=_is_test(path), language=_language(path),
                               candidate_lines=lines, added_line_numbers=numbers))
+    return set(names)

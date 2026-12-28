@@ -25,8 +25,9 @@ class _DependencyUnavailable(ValueError):
 
 def _changeset_sha(diff) -> str:
     h = hashlib.sha256()
-    h.update(diff.base_commit.encode("utf-8", "surrogateescape"))
-    h.update(b"\0")
+    for commit in (diff.base_commit, diff.comparison_commit, diff.candidate_commit):
+        h.update(commit.encode("utf-8", "surrogateescape"))
+        h.update(b"\0")
     for f in diff.files:
         h.update(f.old_path.encode("utf-8", "surrogateescape"))
         h.update(b"\0")
@@ -151,6 +152,14 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
     measured_base = None
     baseline_measurements = {}
     tool_error = ""
+    if diff.diverged_paths:
+        execution_allowed = False
+        tool_error = (f"both the branch and --base changed {diff.diverged_paths[0]!r} differently; "
+                      "merge or rebase onto --base to verify the combined changes")
+        findings.append(Finding("diverged-path", Severity.BLOCK, tool_error))
+    elif diff.comparison_commit != diff.base_commit:
+        findings.append(Finding("branch-only", Severity.INFO,
+                                "checked branch changes only; check the proposed merge separately"))
     try:
         existing_baseline, coverage_baseline, baseline_metadata = _capture_coverage_baseline(
             root, diff, base_ref, staged)
@@ -200,7 +209,8 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
     try:
         from .core.suites import configured_mode
         configured = configured or configured_mode(
-            root, staged=staged,
+            root, staged=staged, policy_commit=diff.base_commit,
+            candidate_commit=diff.candidate_commit,
             changed_paths=[path for f in diff.files for path in (f.path, f.old_path) if path])
     except Exception as exc:  # noqa: BLE001 - config discovery failures cannot select fallback
         if isinstance(exc, GitError):
@@ -217,13 +227,16 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
             elif not suite_base:
                 raise ValueError("configured suites require explicit --suite-base REF")
             else:
-                commit, reviewed_suites = load_suites(root, suite_base)
+                # A shared ref must still mean the commit pinned before diff collection.
+                pinned = {base_ref: diff.base_commit, "HEAD": diff.candidate_commit}
+                commit, reviewed_suites = load_suites(root, pinned.get(suite_base, suite_base))
             tests.suite_base = commit
             tests.required_suites = [suite["id"] for suite in reviewed_suites]
             if existing_baseline:
                 raise ValueError("trusted coverage baseline exists; configured coverage is unsupported")
             check_coverage_policy(root, commit, base_ref=diff.base_commit or base_ref,
-                                  staged=staged, update_baseline=update_baseline)
+                                  staged=staged, candidate_commit=diff.candidate_commit,
+                                  update_baseline=update_baseline)
             if coverage_policy != "test-only":
                 raise ValueError("configured exit-code suites require explicit coverage_policy='test-only'; "
                                  "required coverage is unsupported")
@@ -281,7 +294,8 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
 
     if configured and suites is not None and execution_allowed:
         try:
-            tests = _run_configured_tests(root, suites, commit, staged=staged)
+            tests = _run_configured_tests(root, suites, commit, staged=staged,
+                                          candidate_commit=diff.candidate_commit)
             findings.append(Finding(
                 "configured-evidence-scope", Severity.INFO,
                 "reviewed commands provide exit-code test-execution evidence only; "
@@ -305,7 +319,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
         try:
             coverage_args = {} if coverage_policy == "required" else {"collect_coverage": False}
             if staged:
-                with _index_snapshot(root) as (snapshot, directory):
+                with _index_snapshot(root, diff.candidate_commit) as (snapshot, directory):
                     _prepare_staged_dependencies(root, snapshot, execution_languages)
                     python_env = (_staged_python_env(root, snapshot, directory)
                                   if "python" in execution_languages else None)
@@ -415,6 +429,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
                       execution_mode=execution_mode, coverage_status=coverage_status,
                       coverage_baseline_source=baseline_source,
                       base_commit=diff.base_commit, tool_error=tool_error,
+                      comparison_commit=diff.comparison_commit, candidate_commit=diff.candidate_commit,
                       coverage_baseline_measurements=baseline_measurements)
 
     try:  # a passing signed verdict requires a durable log record
@@ -650,13 +665,13 @@ def _python_group_dependencies(groups: dict) -> list[str]:
 
 
 def _run_configured_tests(root: str, suites: list[dict], commit: str, *,
-                          staged: bool) -> TestResult:
+                          staged: bool, candidate_commit: str) -> TestResult:
     from .core.sandbox import get_sandbox
     from .core.suites import run_suites
 
     if not staged:
         return run_suites(get_sandbox("local"), root, suites, commit, source_root=root)
-    with _index_snapshot(root) as (snapshot, directory):
+    with _index_snapshot(root, candidate_commit) as (snapshot, directory):
         # Validate links, but do not require/copy a root node_modules for arbitrary
         # commands. Their explicit prerequisites must exist in the index.
         _prepare_staged_dependencies(root, snapshot, set())
@@ -666,13 +681,13 @@ def _run_configured_tests(root: str, suites: list[dict], commit: str, *,
 
 
 @contextmanager
-def _index_snapshot(root: str):
+def _index_snapshot(root: str, candidate_commit: str):
     """Materialize the caller's index without changing it; clean only our worktree."""
     from .core.gitdiff import _git
 
     with tempfile.TemporaryDirectory(prefix="proofofwork-index-") as directory:
         snapshot = os.path.join(directory, "tree")
-        _git(root, "worktree", "add", "--detach", "--no-checkout", snapshot, "HEAD")
+        _git(root, "worktree", "add", "--detach", "--no-checkout", snapshot, candidate_commit)
         try:
             _git(root, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
             yield snapshot, directory

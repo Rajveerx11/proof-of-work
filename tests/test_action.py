@@ -33,7 +33,10 @@ def test_composite_action_uses_verified_event_base_not_shallow_checkout_history(
     assert 'push) base="$PUSH_BASE_SHA"' in run
     assert '*) echo "Unsupported event:' in run
     assert '[[ ! "$base" =~ ^[0-9a-fA-F]{40}$ ]] || [[ "$base" =~ ^0+$ ]]' in run
-    assert 'git fetch --no-tags --depth=1 origin "$base"' in run
+    assert 'git rev-parse --is-shallow-repository' in run
+    assert 'git fetch --no-tags --unshallow origin "$base" "$head"' in run
+    assert 'git fetch --no-tags origin "$base"' in run
+    assert "--depth=1" not in run
     assert 'git cat-file -e "$base^{commit}"' in run
     assert 'proof-of-work check --base "$base"' in run
     assert 'HEAD~1' not in run

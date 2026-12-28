@@ -28,6 +28,12 @@ the installed Git commit as well as the package version.
 
 ### Changed
 
+- `check` attributes changes from the unique merge base with `HEAD` while keeping
+  `--base` as the policy commit. JSON and signed evidence record both commits and
+  candidate `HEAD`. Unproven ancestry and differing edits to the same path on
+  both sides block with exit 3. Shallow checkouts work without a fetch when
+  either commit is a visible ancestor of the other. Otherwise the Action tries
+  to fetch full history.
 - Source defaults to required coverage and strict high-risk integrity policy, with
   effective policies/status recorded in JSON and signed evidence. These defaults
   must be controlled by the trusted operator, not candidate inputs.
