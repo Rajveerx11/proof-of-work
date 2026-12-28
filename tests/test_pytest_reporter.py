@@ -50,6 +50,37 @@ ERASE = """
         call.excinfo = None
         return (yield)
 """
+NESTED_FIRST = SUPPRESS.replace("wrapper=True", "wrapper=True, trylast=True")
+CALL_BOUNDARY = """
+    import pytest
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_pyfunc_call(pyfuncitem):
+        try:
+            return (yield)
+        except AssertionError:
+            return True
+"""
+AS_SKIP = """
+    import pytest
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_call(item):
+        try:
+            return (yield)
+        except AssertionError:
+            pytest.{outcome}("flaky")
+"""
+EMPTY_COLLECTION = """
+    import pytest
+
+    @pytest.hookimpl(wrapper=True{order})
+    def pytest_make_collect_report(collector):
+        report = yield
+        if report.failed:
+            report.outcome, report.result = "passed", []
+        return report
+"""
 AS_RERUN = """
     import pytest
 
@@ -108,25 +139,58 @@ def test_a_later_conftest_cannot_rewrite_a_failure(tmp_path, hook):
 
 
 @pytest.mark.parametrize("where", ["conftest.py", "sub/conftest.py"])
-@pytest.mark.parametrize("hook", [SUPPRESS.format(phase="call"), AS_XFAIL, ERASE, AS_RERUN],
-                         ids=["suppress", "as-xfail", "erase", "as-rerun"])
+@pytest.mark.parametrize("hook", [
+    SUPPRESS.format(phase="call"), NESTED_FIRST.format(phase="call"), CALL_BOUNDARY,
+    AS_SKIP.format(outcome="skip"), AS_SKIP.format(outcome="xfail"), AS_XFAIL, ERASE, AS_RERUN,
+], ids=["suppress", "suppress-innermost", "call-boundary", "as-skip", "as-xfail-call", "as-xfail", "erase", "as-rerun"])
 def test_an_ordinary_hook_cannot_hide_a_failure(tmp_path, where, hook):
     result = run(tmp_path, WORKING, **{where: hook, "sub/test_y.py": BROKEN})
     assert result.passed is False and result.failed_tests == ["sub/test_y.py::test_a"], result.raw
 
 
-def test_a_hook_cannot_hide_a_broken_module(tmp_path):
-    result = run(tmp_path, WORKING, """
+@pytest.mark.parametrize("where", ["conftest.py", "sub/conftest.py"])
+@pytest.mark.parametrize("order", ["", ", trylast=True"])
+@pytest.mark.parametrize("workers", ["", "-n2"])
+def test_a_hook_cannot_hide_a_broken_module(tmp_path, where, order, workers):
+    if workers:
+        pytest.importorskip("xdist")
+    result = run(tmp_path, WORKING, **{
+        where: EMPTY_COLLECTION.format(order=order), "sub/test_y.py": "raise RuntimeError\n",
+        "pytest.ini": f"[pytest]\naddopts = {workers}\n"})
+    assert result.passed is False and "could not be collected: sub/test_y.py" in result.raw
+
+
+@pytest.mark.parametrize("marker, body", [
+    ("xfail(False, reason='other platform')", "assert False"),
+    ("xfail(raises=ValueError)", "assert False"),
+    ("xfail(strict=True)", "pass"),
+])
+def test_an_xfail_marker_excuses_only_what_it_covers(tmp_path, marker, body):
+    tests = f"import pytest\n\n@pytest.mark.{marker}\ndef test_a():\n    {body}\n"
+    assert run(tmp_path, WORKING, **{"test_y.py": tests}).passed is False
+    for hook in (AS_XFAIL, REWRITE.format(order="")):
+        result = run(tmp_path, WORKING, hook, **{"test_y.py": tests})
+        assert result.passed is False and result.failed_tests == ["test_y.py::test_a"], result.raw
+
+
+def test_a_hook_may_skip_when_a_service_is_down(tmp_path):
+    result = run(tmp_path, WORKING + "\ndef test_c():\n    raise ConnectionError\n",
+                 AS_SKIP.format(outcome="skip").replace("AssertionError", "ConnectionError"))
+    assert result.passed, result.raw
+
+
+def test_a_plugin_may_run_a_failed_test_again(tmp_path):
+    result = run(tmp_path, "seen = []\n\ndef test_a():\n    seen.append(1)\n    assert len(seen) > 1\n", """
         import pytest
 
         @pytest.hookimpl(wrapper=True)
-        def pytest_make_collect_report(collector):
-            report = yield
-            if report.failed:
-                report.outcome, report.result = "passed", []
-            return report
-    """, **{"test_y.py": "raise RuntimeError\n"})
-    assert result.passed is False and "could not be collected: test_y.py" in result.raw
+        def pytest_runtest_call(item):
+            try:
+                return (yield)
+            except AssertionError:
+                return item.ihook.pytest_pyfunc_call(pyfuncitem=item)
+    """)
+    assert result.passed, result.raw
 
 
 def test_a_hook_cannot_hide_an_internal_error(tmp_path):
@@ -175,13 +239,15 @@ def test_nothing_verified_is_not_a_run(tmp_path, tests):
     WORKING + "\nimport pytest\n\n@pytest.mark.skip\ndef test_c():\n    pass\n",
     WORKING + "\nimport pytest\n\n@pytest.mark.xfail\ndef test_c():\n    raise RuntimeError\n",
     WORKING + "\nimport pytest\n\ndef test_c():\n    pytest.xfail('known')\n",
+    WORKING + "\nimport pytest\n\n@pytest.mark.xfail(raises=(KeyError, RuntimeError))\ndef test_c():\n    raise RuntimeError\n",
+    WORKING + "\nimport pytest\n\ndef test_c(request):\n    request.node.add_marker(pytest.mark.xfail)\n    assert 0\n",
     WORKING + "\nimport pytest\n\n@pytest.mark.xfail(strict=False)\ndef test_c():\n    pass\n",
     "import pytest\n\n@pytest.fixture\ndef f():\n    yield\n    pytest.skip('cleanup')\n\ndef test_a(f):\n    pass\n",
     WORKING + "\nimport unittest\n\nclass T(unittest.TestCase):\n    @unittest.expectedFailure\n"
               "    def test_c(self):\n        self.assertEqual(1, 2)\n\n    def test_d(self):\n"
               "        self.skipTest('later')\n",
     "import pytest\n\n@pytest.mark.parametrize('v', [1, 1, 'a::b', 'é'])\ndef test_a(v):\n    assert v\n",
-], ids=["plain", "skip", "xfail", "xfail-call", "xpass", "skipped-cleanup", "unittest", "parameters"])
+], ids=["plain", "skip", "xfail", "xfail-call", "xfail-raises", "xfail-added", "xpass", "skipped-cleanup", "unittest", "parameters"])
 def test_honest_suites_pass(tmp_path, tests):
     result = run(tmp_path, tests)
     assert result.ran and result.passed, result.raw
@@ -220,7 +286,9 @@ def test_malformed_records_are_not_evidence(tmp_path, content):
     ({"pytest.ini": "[pytest]\naddopts = --no-such-option\n", "test_a.py": ""}, None, False),
     ({"test_a.py": "import os\n\ndef test_a():\n    os._exit(0)\n"}, None, False),
     ({"test_a.py": "def test_a():\n    raise KeyboardInterrupt\n"}, None, False),
-], ids=["skipped", "collect-only", "collection-error", "crash", "usage", "killed", "interrupted"])
+    ({"test_a.py": "import pytest\n\ndef test_a():\n    pytest.exit('stop', returncode=1)\n"}, None, False),
+    ({"test_a.py": "import pytest\n\ndef test_a():\n    pytest.exit('stop', returncode=5)\n"}, None, False),
+], ids=["skipped", "collect-only", "collection-error", "crash", "usage", "killed", "interrupted", "exit-1", "exit-5"])
 def test_a_run_without_an_answer_is_not_a_failure(tmp_path, files, passed, ran):
     for name, text in files.items():
         (tmp_path / name).write_text(text, encoding="utf-8")

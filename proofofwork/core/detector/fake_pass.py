@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import ast
 import re
+import textwrap
 import warnings
+from collections.abc import Iterator
 
 from ...types import Diff, DiffFile, Finding, Severity
 
@@ -20,32 +22,68 @@ def _python_exits(f: DiffFile) -> list[str]:
     try:
         if lines is None or any("\r" in line.rstrip("\r") for line in lines):
             raise ValueError("no complete source, or its rows differ from Git's")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # such as an invalid escape in the checked code
-            nodes = list(ast.walk(ast.parse("\n".join(lines))))
+        exits = [call for call, names in _calls(_parse("\n".join(lines)), {}) if _exits(call, names)]
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return [line for line in f.added if _PY_EXIT.search(line)]
-    names = {}
-    for node in nodes:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            prefix = f"{node.module}." if isinstance(node, ast.ImportFrom) else ""
-            names.update({alias.asname or alias.name: prefix + alias.name for alias in node.names})
-    added = set(f.added_line_numbers)
-    calls = [node for node in nodes if isinstance(node, ast.Call) and _exits(node, names)]
-    rows = (added.intersection(range(call.lineno, call.end_lineno + 1)) for call in calls)
-    return [lines[min(found) - 1] for found in rows if found]
+    # A comment added inside an existing call does not make the call new.
+    added = {row for row in f.added_line_numbers if not lines[row - 1].lstrip().startswith("#")}
+    rows = (added.intersection(range(call.lineno, call.end_lineno + 1)) for call in exits)
+    return [lines[row - 1] for row in sorted({min(found) for found in rows if found})]
+
+
+def _parse(source: str) -> ast.Module:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # such as an invalid escape in the checked code
+        return ast.parse(source)
+
+
+def _calls(scope: ast.AST, names: dict[str, str]) -> Iterator[tuple[ast.Call, dict[str, str]]]:
+    """Every call, with the full names behind the imports that its scope can see."""
+    names, calls, inner = dict(names), [], []
+    waiting = list(ast.iter_child_nodes(scope))
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            inner.append(node)
+            continue
+        if isinstance(node, ast.Import):
+            names.update({alias.asname: alias.name for alias in node.names if alias.asname})
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            names.update({alias.asname or alias.name: f"{module}.{alias.name}" for alias in node.names})
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+        waiting.extend(ast.iter_child_nodes(node))
+    yield from ((call, names) for call in calls)
+    for node in inner:
+        yield from _calls(node, names)
+
+
+def _name(node: ast.expr, names: dict[str, str]) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([names.get(node.id, node.id), *reversed(parts)]) if isinstance(node, ast.Name) else ""
 
 
 def _exits(call: ast.Call, names: dict[str, str]) -> bool:
-    name = ast.unparse(call.func)
-    first, dot, rest = name.partition(".")
-    name = names.get(first, first) + dot + rest
-    if name == "sys.exit":  # sys.exit(1) is a real failure
-        return not call.args or (isinstance(call.args[0], ast.Constant) and call.args[0].value in (0, None))
-    if name in ("exec", "eval", "compile") and call.args:
-        return any(isinstance(part, ast.Constant) and isinstance(part.value, str) and _PY_EXIT.search(part.value)
-                   for part in ast.walk(call.args[0]))
+    name, first = _name(call.func, names), call.args[0] if call.args else None
+    if name == "sys.exit":  # sys.exit(1) is a real failure, and so is sys.exit(0.0)
+        return first is None or (isinstance(first, ast.Constant) and (
+            first.value is None or (isinstance(first.value, int) and first.value == 0)))
+    if name in ("exec", "eval", "compile") and first is not None:
+        return any(_text_exits(part.value, names) for part in ast.walk(first)
+                   if isinstance(part, ast.Constant) and isinstance(part.value, (str, bytes)))
     return name in ("os._exit", "pytest.exit")
+
+
+def _text_exits(source: str | bytes, names: dict[str, str]) -> bool:
+    text = source.decode("utf-8", "replace") if isinstance(source, bytes) else source
+    try:
+        return any(_exits(call, seen) for call, seen in _calls(_parse(textwrap.dedent(text).strip()), names))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return bool(_PY_EXIT.search(text))
 
 
 def check(diff: Diff, root: str) -> list[Finding]:

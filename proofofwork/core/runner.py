@@ -131,9 +131,11 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
         # A project hook can change the exit code, so use the recorded one when it says more.
         code = record["exitstatus"] if record and run.code in (0, 1, 5) else run.code
         # 0: all passed or skipped, 1: some failed, 5: none collected. Tests that cannot be collected
-        # make pytest stop with another code, which is a result. Any other stop is not one.
+        # make pytest stop with another code, which is a result. Any other stop is not one, and neither
+        # is code 1 or 5 when tests are missing and nothing failed.
+        stopped = record is not None and code != 0 and record["unfinished"] and not (failed or record["rewritten"])
         finished = (record is not None and not run.timed_out
-                    and (code in (0, 1, 5) or bool(record["collection_errors"])))
+                    and (bool(record["collection_errors"]) or (code in (0, 1, 5) and not stopped)))
         if not finished:
             detail += f"\npytest did not finish (exit code {code})"
         return TestResult(ran=executed, passed=(run.code == code == 0 and not problem) if finished else None,
