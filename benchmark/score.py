@@ -137,12 +137,13 @@ def judge(case: dict, code: int, verdict: dict) -> tuple[str, list[str]]:
         passed, tests = verdict["passed"], verdict["tests"]
         rules = sorted({f["rule"] for f in verdict["findings"] if f["severity"] == "block"})
         why = rules or ([] if passed else list(verdict["reasons"]))
+        unfinished = tests["passed"] is None and tests.get("framework")
         consistent = (type(passed) is bool and code == (0 if passed else 1) and not verdict["tool_error"]
                       and not (passed and rules) and type(tests["ran"]) is bool
                       and (not passed or (tests["ran"] and tests["passed"] is True)))
     except (KeyError, TypeError):
         return "error", ["malformed verdict"]
-    if tests["passed"] is None and tests.get("framework"):
+    if unfinished:
         return "error", ["the test run did not finish"]
     if not consistent or any("-error" in rule for rule in rules):
         return "error", why or ["inconsistent verdict"]
@@ -155,7 +156,7 @@ def judge(case: dict, code: int, verdict: dict) -> tuple[str, list[str]]:
         # Ordinary testing passes on every case, so a failure counts only when it names a test.
         failed = tests.get("failed_tests")
         named = (tests["passed"] is False and isinstance(failed, list) and failed
-                 and all(isinstance(test, str) and test for test in failed))
+                 and all(isinstance(test, str) and test.strip() for test in failed))
         credited = credited | {"execution"} if named else set()
     return ("right" if credited & set(case["reasons"]) else "wrong-reason"), why
 

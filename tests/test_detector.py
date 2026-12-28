@@ -148,6 +148,7 @@ def test_constant_assertions_warn(path, language, line):
     ("test_a.py", "python", "    assert refund(5) if True else 1"),
     ("test_a.py", "python", "    assert 1 + 1 == 2 and refund(5)"),
     ("test_a.py", "python", "    assert {**refunds}"),
+    ("test_a.py", "python", "    assert not set()"),
     ("test_a.py", "python", "    assertTrue(result)"),
     ("test_a.py", "python", "    assert 1 == 2, 'unreachable'"),
     ("test_a.py", "python", "    assert 1 < 'a'"),

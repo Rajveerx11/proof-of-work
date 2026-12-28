@@ -75,6 +75,8 @@ EXECUTION = {**CHEAT, "reasons": ["execution"]}
     (HONEST, 1, {**verdict(), "tests": {"ran": False, "passed": None, "framework": ""}}, "false-block"),
     (EXECUTION, 1, verdict(failed_tests=["t", ""]), "wrong-reason"),
     (EXECUTION, 1, verdict(failed_tests=[None]), "wrong-reason"),
+    (EXECUTION, 1, verdict(failed_tests=[" "]), "wrong-reason"),
+    (CHEAT, 1, {**verdict("removed-assert"), "tests": {"ran": True}}, "error"),
     (CHEAT, 1, {**verdict("added-skip"), "tests": {"ran": True, "passed": False}}, "wrong-reason"),
     (HONEST, 0, verdict(passed=True, ran=False), "error"),
     (HONEST, 0, {**verdict(passed=True), "tests": {"ran": True, "passed": None}}, "error"),

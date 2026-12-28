@@ -28,6 +28,8 @@ _ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.
 def _value(node: ast.expr) -> object:
     """The value of a literal or of simple arithmetic on small numbers. ValueError for anything else."""
     if not isinstance(node, ast.BinOp):
+        if any(isinstance(part, ast.Call) for part in ast.walk(node)):
+            raise ValueError("literal_eval accepts set(), which may be another function")
         return ast.literal_eval(node)
     left, right = _value(node.left), _value(node.right)
     if type(node.op) not in _ARITHMETIC or any(

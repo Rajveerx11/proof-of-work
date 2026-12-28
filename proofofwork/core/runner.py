@@ -57,14 +57,17 @@ def _pytest_witness(directory: str, env: dict[str, str]) -> tuple[str, str, dict
     path = os.path.join(directory, "executed.json")
     with open(os.path.join(directory, module + ".py"), "w", encoding="utf-8") as f:
         f.write(
-            "import json\nexecuted = 0\n"
+            "import json\nexecuted = 0\ncollect_only = False\n"
+            "def pytest_sessionstart(session):\n"
+            "    global collect_only\n"
+            "    collect_only = session.config.option.collectonly\n"
             "def pytest_runtest_logreport(report):\n"
             "    global executed\n"
             "    if report.when == 'call' and not report.skipped:\n"
             "        executed += 1\n"
             "def pytest_sessionfinish(session, exitstatus):\n"
             f"    with open({path!r}, 'w', encoding='utf-8') as f:\n"
-            "        json.dump({'executed': executed}, f)\n"
+            "        json.dump({'executed': 0 if collect_only else executed}, f)\n"
         )
     pythonpath = env.get("PYTHONPATH", os.environ.get("PYTHONPATH", ""))
     return module, path, {**env, "PYTHONPATH": os.pathsep.join((directory, pythonpath)),
