@@ -24,6 +24,8 @@ def push(tmp_path):
 
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=env, check=True, timeout=60)
+    # A push does not pass GIT_CONFIG_COUNT on to the receiving side.
+    subprocess.run(["git", "-C", str(remote), "config", "maintenance.auto", "false"], env=env, check=True, timeout=60)
     for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.invalid"),
                  ("config", "user.name", "t"), ("remote", "add", "origin", str(remote)),
                  ("commit", "-q", "--allow-empty", "-m", "shared agent guide"),
