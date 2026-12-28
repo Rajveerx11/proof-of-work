@@ -90,6 +90,11 @@ def _execution_languages(diff: Diff) -> set[str]:
     return languages
 
 
+def _missing_test_evidence(tests: TestResult) -> bool:
+    """Only a selected runner can leave an unknown outcome. Zero tests is conclusive."""
+    return bool(tests.framework) and tests.passed is None
+
+
 def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
           run_tests: bool = True, run_mutation: bool = False, use_judge: bool = False,
           update_baseline: bool = False, db_path: str | None = None,
@@ -288,7 +293,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
             if (not measured_base.ran or measured_base.passed is not True
                     or not coverage_identity(measured_base)
                     or not all(valid_coverage(value) for value in values)):
-                if not measured_base.ran or measured_base.passed is not False:
+                if _missing_test_evidence(measured_base) or measured_base.passed is True:
                     raise SandboxError("incomplete base evidence; check tests and coverage tools, "
                                        "then rerun: " + measured_base.raw)
                 raise ValueError("frozen base requires passing suites with complete valid coverage: "
@@ -359,7 +364,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
                                  **({"python_env": python_env} if python_env else {}), **coverage_args)
             else:
                 tests = _run(RequiredCommands(), root, execution_languages, **coverage_args)
-            if not tests.ran or tests.passed is None:
+            if _missing_test_evidence(tests):
                 tool_error = "missing test evidence; check test discovery and dependencies, then rerun"
                 findings.append(Finding("incomplete-evidence", Severity.BLOCK, tool_error))
             if coverage_policy == "required":

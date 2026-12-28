@@ -1,5 +1,7 @@
 """Trusted-local commands and the shared check deadline."""
 import json
+import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -74,6 +76,60 @@ if sys.argv[1] != 'finished':
         db.execute("BEGIN IMMEDIATE")
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("signum", [signal.SIGBREAK] if os.name == "nt" else
+                         [signal.SIGTERM, signal.SIGHUP])
+def test_gate_termination_stops_tests_and_descendants(tmp_path, signum):
+    repo(tmp_path)
+    (tmp_path / "test_app.py").write_text("""
+import sqlite3, subprocess, sys
+from pathlib import Path
+
+def test_wait():
+    db = sqlite3.connect('parent.db')
+    db.execute('BEGIN IMMEDIATE')
+    subprocess.run([sys.executable, 'child.py'], check=True)
+    assert Path('ready').exists()
+""")
+    (tmp_path / "child.py").write_text("""
+import sqlite3, time
+from pathlib import Path
+db = sqlite3.connect('child.db')
+db.execute('BEGIN IMMEDIATE')
+Path('ready').touch()
+end = time.monotonic() + 10
+while not Path('finish').exists() and time.monotonic() < end:
+    time.sleep(0.02)
+""")
+    cmd = [sys.executable, "-m", "proofofwork.interfaces.cli", "check", "--root", str(tmp_path)]
+    options = {"start_new_session": True}
+    if os.name == "nt":
+        options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    gate = subprocess.Popen(cmd, **options)
+    try:
+        deadline = time.monotonic() + 15
+        while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
+            assert gate.poll() is None
+            time.sleep(0.02)
+        assert (tmp_path / "ready").exists()
+        if os.name == "nt":
+            gate.send_signal(signal.CTRL_BREAK_EVENT)
+            assert gate.wait(timeout=5) == 0xC000013A  # STATUS_CONTROL_C_EXIT
+        else:
+            os.killpg(gate.pid, signum)
+            assert gate.wait(timeout=5) == -signum
+        for name in ("parent.db", "child.db"):
+            db = sqlite3.connect(tmp_path / name, timeout=0.5)
+            try:
+                db.execute("BEGIN IMMEDIATE")
+            finally:
+                db.close()
+    finally:
+        (tmp_path / "finish").touch()
+        if gate.poll() is None:
+            gate.kill()
+            gate.wait(timeout=5)
 
 
 def test_cumulative_suite_deadline_stops_later_commands(tmp_path, capsys):
@@ -210,15 +266,46 @@ def test_expiry_during_signing_cannot_commit_a_pass(tmp_path, monkeypatch):
         db.close()
 
 
+@pytest.mark.parametrize("measure_base", [False, True])
+@pytest.mark.parametrize("scenario", ["docs", "all-skipped"])
+def test_no_test_ran_is_a_failed_verdict(tmp_path, capsys, scenario, measure_base):
+    repo(tmp_path)
+    if scenario == "docs":
+        git(tmp_path, "commit", "-qm", "clean source tree")
+        (tmp_path / "README.md").write_text("Documentation change")
+        git(tmp_path, "add", "README.md")
+    else:
+        test = tmp_path / "test_app.py"
+        test.write_text("import pytest\npytestmark = pytest.mark.skip(reason='fixture')\n"
+                        + test.read_text())
+        git(tmp_path, "add", "test_app.py")
+        git(tmp_path, "commit", "-qm", "all tests skipped")
+        (tmp_path / "app.py").write_text("value = 3\n")
+    options = ["--measure-base-coverage"] if measure_base else []
+    code = main(["check", "--root", str(tmp_path), "--json", *options])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 1 and not verdict["passed"] and verdict["tool_error"] == ""
+    if measure_base:
+        assert any(f["rule"] == "coverage-base-unavailable" for f in verdict["findings"])
+    else:
+        assert verdict["tests"]["ran"] is False
+        assert verdict["tests"]["framework"] == ("pytest" if scenario == "all-skipped" else "")
+        assert verdict["tests"]["passed"] is (False if scenario == "all-skipped" else None)
+
+
+@pytest.mark.parametrize("measure_base", [False, True])
 @pytest.mark.parametrize("missing", ["tests", "coverage"])
-def test_missing_runner_evidence_cannot_be_a_verdict(tmp_path, monkeypatch, missing):
+def test_missing_runner_evidence_cannot_be_a_verdict(
+        tmp_path, monkeypatch, capsys, missing, measure_base):
     from proofofwork.types import TestResult
 
     repo(tmp_path)
-    evidence = TestResult() if missing == "tests" else result(coverage=None)
+    evidence = TestResult(framework="pytest") if missing == "tests" else result(coverage=None)
     monkeypatch.setattr(runner, "run_tests", lambda *args, **kwargs: evidence)
-    verdict = engine.check(str(tmp_path))
-    assert not verdict.passed and "rerun" in verdict.tool_error
+    options = ["--measure-base-coverage"] if measure_base else []
+    code = main(["check", "--root", str(tmp_path), "--json", *options])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3 and not verdict["passed"] and "rerun" in verdict["tool_error"]
 
 
 def test_interrupt_during_launch_reaps_process(tmp_path, monkeypatch):

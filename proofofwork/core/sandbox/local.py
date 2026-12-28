@@ -33,18 +33,35 @@ raise SystemExit(code)
 
 @contextmanager
 def _interrupt_guard():
-    """Defer console Ctrl+C through launch and disposal, including the Popen race."""
-    interrupted = threading.Event()
+    """Defer cancellation until the command tree is gone, even during Popen."""
     if threading.current_thread() is not threading.main_thread():
-        yield interrupted
+        yield lambda: False
         return
-    previous = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
+    signals = ((signal.SIGINT, signal.SIGBREAK) if os.name == "nt" else
+               (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+    pending = None
+
+    def record(signum, _frame):
+        nonlocal pending
+        if pending is None:
+            pending = signum
+
+    previous = {}
     try:
-        yield interrupted
+        for sig in signals:
+            if signal.getsignal(sig) != signal.SIG_IGN:
+                previous[sig] = signal.signal(sig, record)
+        yield lambda: pending is not None
     finally:
-        signal.signal(signal.SIGINT, previous)
-        if interrupted.is_set():
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if pending == signal.SIGINT:
             raise KeyboardInterrupt
+        if pending is not None:
+            if os.name == "nt" and previous[pending] == signal.SIG_DFL:
+                # Return the normal console STATUS_CONTROL_C_EXIT as a signed int.
+                raise SystemExit(0xC000013A - 2**32)
+            signal.raise_signal(pending)
 
 
 class _Tail(threading.Thread):
@@ -95,14 +112,14 @@ class LocalSandbox:
             if os.name == "nt":
                 job = _WindowsJob(process)
                 with process.stdin:
-                    if not interrupted.is_set():
+                    if not interrupted():
                         process.stdin.write(b"1")
             for pipe in (process.stdout, process.stderr):
                 reader = _Tail(pipe)
                 reader.start()
                 readers.append(reader)
             # Windows waits can defer KeyboardInterrupt until their timeout.
-            while not interrupted.is_set() and process.poll() is None:
+            while not interrupted() and process.poll() is None:
                 left = end - time.monotonic()
                 if left <= 0:
                     timed_out = True
