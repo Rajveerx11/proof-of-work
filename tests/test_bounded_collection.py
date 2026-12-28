@@ -420,6 +420,12 @@ def test_dangling_link_cannot_escape_via_installed_workspace(repo, packages):
     (packages / "@scope/lib").symlink_to(Path("../../lib"), target_is_directory=True)
     (repo / "link").symlink_to("node_modules/@scope/lib/../../outside")
     git(repo, "add", "-A")
+    if os.name == "nt":
+        # Windows drops "lib/.." by name without following the link, so the target stays inside.
+        with engine._snapshot(str(repo), "HEAD", {"js"}, staged=True) as (snapshot, _):
+            snapshot = Path(snapshot).resolve()
+            assert (snapshot / "link").resolve().is_relative_to(snapshot)
+        return
     with (
         pytest.raises(engine._DependencyUnavailable, match="link escapes snapshot"),
         engine._snapshot(str(repo), "HEAD", {"js"}, staged=True),
