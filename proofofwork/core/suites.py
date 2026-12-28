@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from ..types import TestResult
 from . import budget
 from .gitdiff import _git
-from .sandbox import Sandbox
+from .sandbox import IncompleteCommand, Sandbox
 
 CONFIG = ".proofofwork/suites.json"
 _SHELLS = {"sh", "bash", "zsh", "dash", "cmd", "powershell", "pwsh", "fish", "csh", "ksh"}
@@ -171,8 +171,12 @@ def run_suites(sandbox: Sandbox, root: str, suites: list[dict], commit: str, *,
             if (tool_path.suffix.lower() in {".bat", ".cmd"}
                     or any(tool_path.is_relative_to(base.resolve()) for base in roots)):
                 raise ValueError("required native tool missing, batch wrapper, or candidate-controlled")
-            output = sandbox.run([str(tool_path), *suite["argv"][1:]], cwd=str(cwd), env=env,
-                                 timeout=budget.remaining(suite["timeout"]))
+            try:
+                output = sandbox.run([str(tool_path), *suite["argv"][1:]], cwd=str(cwd), env=env,
+                                     timeout=budget.remaining(suite["timeout"]))
+            except IncompleteCommand as exc:
+                # Record the failed command's actual status and diagnostics for this suite.
+                output = exc.output
             result.executed_suites.append(suite["id"])
             known = type(output.code) is int
             outcome.update(exit_code=output.code if known else None,

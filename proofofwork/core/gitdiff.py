@@ -9,14 +9,26 @@ from __future__ import annotations
 import difflib
 import fnmatch
 import os
+import queue
 import re
 import stat
 import subprocess
+import tempfile
+import threading
+import time
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 
 from ..types import Diff, DiffFile
-from . import budget
+from . import budget as check_budget
 
+_GIT_SECONDS = 60
+_COLLECTION_SECONDS = 120
+_MAX_BYTES = 32 * 1024 * 1024
+_MAX_LINES = 1_000_000
+_MAX_FILES = 25_000
+_MAX_COMPARISONS = 4_000_000
 _FULL_CONTEXT = "--unified=2147483647"
 
 _TEST_DIR_MARKERS = ("/tests/", "/test/", "/__tests__/")
@@ -70,28 +82,144 @@ class GitError(RuntimeError):
     """Git could not supply the evidence needed by the gate."""
 
 
-def _git(root: str, *args: str) -> str:
-    """Run git plumbing; raise on errors so an incomplete diff cannot pass."""
-    timeout = budget.remaining(60, cleanup=args[:2] == ("worktree", "remove"))
+class _Budget:
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self.deadline = time.monotonic() + seconds
+        self.size = self.lines = 0
+
+    def remaining(self):
+        return min(check_budget.remaining(float("inf")), self.phase_remaining())
+
+    def phase_remaining(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise GitError(f"exceeded {self.seconds} seconds; split the change or reduce the tree and retry")
+        return left
+
+    def consume(self, chunk, *, final_line=False):
+        self.remaining()
+        self.size += len(chunk)
+        self.lines += chunk.count(b"\n") + final_line
+        if self.size > _MAX_BYTES or self.lines > _MAX_LINES:
+            limit = f"{_MAX_BYTES} bytes" if self.size > _MAX_BYTES else f"{_MAX_LINES} lines"
+            raise GitError(f"collection exceeded {limit}; split the change and retry")
+
+
+# Nested Git plumbing calls share the phase deadline without changing their API.
+_active: ContextVar[_Budget | None] = ContextVar("git_budget", default=None)
+
+
+@contextmanager
+def git_budget(seconds):
+    budget = _Budget(seconds)
+    token = _active.set(budget)
     try:
-        cp = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", *args],
-            cwd=root, capture_output=True, check=False, timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        if timeout < 60:
-            raise budget.BudgetExceeded() from exc
-        raise GitError("git command exceeded 60 seconds; check repository size and rerun") from exc
+        yield budget
+        budget.remaining()
+    finally:
+        _active.reset(token)
+
+
+def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL):
+    """Drain both pipes on Windows as well as POSIX. Never wait for EOF on overflow."""
+    done = queue.SimpleQueue()
+    stdout, stderr = bytearray(), bytearray()
+    deadline = time.monotonic() + timeout
+
+    def read(pipe, output):
+        try:
+            with pipe:
+                while chunk := pipe.read(65536):
+                    if output is stdout:
+                        budget.consume(chunk)
+                    elif len(output) + len(chunk) > 131072:
+                        raise GitError("Git diagnostics exceeded 131072 bytes; fix Git warnings and retry")
+                    output.extend(chunk)
+        except (GitError, OSError, ValueError) as exc:
+            done.put(exc)
+        else:
+            done.put(None)
+
+    process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               stdin=stdin, bufsize=0, env={**os.environ, "LC_ALL": "C"})
+    try:
+        for pipe, output in ((process.stdout, stdout), (process.stderr, stderr)):
+            threading.Thread(target=read, args=(pipe, output), daemon=True).start()
+        for _ in range(2):
+            error = done.get(timeout=max(0, deadline - time.monotonic()))
+            if error is not None:
+                raise error
+        code = process.wait(timeout=max(0, deadline - time.monotonic()))
+        return subprocess.CompletedProcess(argv, code, stdout, stderr)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+def _missing_evidence(root, stderr):
+    """Ignore access warnings only for absolute paths known to be outside the repo."""
+    repo = None
+    for line in stderr.splitlines():
+        if not re.match(rb"(?i)^(?:error:|fatal:|warning: (?:could not open|unable to|cannot |"
+                        rb".*detection was skipped))", line):
+            continue
+        access = re.fullmatch(rb"warning: (?:unable to access|could not open directory) '(.+)': .+", line)
+        if not access:
+            return True
+        path = Path(os.fsdecode(access[1]))
+        if not path.is_absolute() or ".." in path.parts:
+            return True
+        if repo is None:
+            # --root can be nested. A linked worktree has a .git file.
+            directory = Path(root).resolve()
+            repo = next((p for p in (directory, *directory.parents) if (p / ".git").exists()), None)
+        if repo is None or path.is_relative_to(repo) or path.resolve().is_relative_to(repo):
+            return True
+    return False
+
+
+def _git(root: str, *args: str) -> str:
+    return _git_with_input(root, None, *args)
+
+
+def _git_with_input(root: str, data: str | None, *args: str) -> str:
+    """Run git plumbing; raise on errors so an incomplete diff cannot pass."""
+    phase = _active.get() or _Budget(_COLLECTION_SECONDS)
+    cleanup = args[:2] == ("worktree", "remove")
+    try:
+        # Batch requests come from bounded Git listings. Spool them before launch
+        # so writing stdin cannot deadlock against either bounded output pipe.
+        with tempfile.TemporaryFile() if data is not None else nullcontext(subprocess.DEVNULL) as stdin:
+            if data is not None:
+                stdin.write(data.encode("utf-8", "surrogateescape"))
+                stdin.seek(0)
+            # Keep the limiting deadline identifiable even if the pipe wait times out.
+            check_left = check_budget.remaining(float("inf"), cleanup=cleanup)
+            timeout = min(_GIT_SECONDS, phase.phase_remaining(), check_left)
+            cp = _run_git(
+                ["git", "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", *args],
+                cwd=root, timeout=timeout, budget=phase, stdin=stdin,
+            )
+            check_budget.remaining(float("inf"), cleanup=cleanup)
+    except check_budget.BudgetExceeded:
+        raise
+    except (queue.Empty, subprocess.TimeoutExpired) as exc:
+        if timeout == check_left:
+            raise check_budget.BudgetExceeded() from exc
+        raise GitError(f"git command exceeded {timeout:g} seconds; split the change and retry") from exc
     except (OSError, ValueError) as exc:
         raise GitError(f"git unavailable: {exc}") from exc
-    if cp.returncode != 0:
+    # Git can report an inaccessible path but still exit successfully.
+    if cp.returncode != 0 or _missing_evidence(root, cp.stderr):
         if args[:2] == ("merge-base", "--all") and cp.returncode == 1:
             return ""  # No visible common ancestor. A shallow boundary may hide one.
         detail = cp.stderr.decode("utf-8", errors="replace").strip()
         if args[:2] == ("worktree", "add"):
             detail += ("; worktree creation requires writable Git metadata; "
                        "read-only .git is unsupported for base measurement/staged execution")
-        raise GitError(f"git {' '.join(args)} failed: {detail}")
+        raise GitError(f"git {' '.join(args)} failed: {detail}; check paths and permissions and retry")
     # No universal newline conversion: CRs may belong to NUL-delimited paths.
     return cp.stdout.decode("utf-8", errors="surrogateescape")
 
@@ -100,6 +228,8 @@ def _parse_name_status(out: str) -> list[tuple[str, str, str]]:
     """-> [(status, path, old_path)]; retain C and reject incomplete/unmerged input."""
     if out and not out.endswith("\0"):
         raise ValueError("unterminated Git name-status output")
+    if out.count("\0") > 3 * _MAX_FILES:
+        raise GitError(f"diff exceeded {_MAX_FILES} files; split the change and retry")
     toks = out.split("\0")[:-1]
     i, files = 0, []
     while i < len(toks):
@@ -115,6 +245,8 @@ def _parse_name_status(out: str) -> list[tuple[str, str, str]]:
             files.append((code, paths[1], paths[0]))
         else:
             files.append(("M" if code == "T" else code, paths[0], ""))
+        if len(files) > _MAX_FILES:
+            raise GitError(f"diff exceeded {_MAX_FILES} files; split the change and retry")
         i += count + 1
     return files
 
@@ -166,17 +298,22 @@ def _parse_unified(
     old = new = key = None
     in_hunk = False
     new_line = 0
+    left = right = 0
     for line in out.split("\n"):
+        if context is not None and key and not in_hunk and not line.startswith("@@ "):
+            raise GitError("incomplete Git patch; stop concurrent writes and retry")
+        if context is not None and (left or right) and line.startswith(("diff --git ", "@@ ")):
+            raise GitError("incomplete Git hunk; stop concurrent writes and retry")
         if line.startswith("diff --git "):
             old = new = key = None
             in_hunk = False
         elif line.startswith("@@ "):
             in_hunk = True
             if context is not None:
-                match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+                match = re.match(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
                 if match is None:
                     raise ValueError("invalid Git hunk coordinates")
-                new_line = int(match.group(1))
+                left, new_line, right = (int(n or 1) for n in match.groups())
         elif not in_hunk and line.startswith("--- "):
             old = _patch_path(line[4:])
         elif not in_hunk and line.startswith("+++ "):
@@ -190,14 +327,20 @@ def _parse_unified(
         elif in_hunk and key is not None and line.startswith("+"):
             added[key].append(line[1:])
             if context is not None:
-                context[key][0].append(line[1:])
+                right -= 1
+                context[key][0].append(added[key][-1])
                 context[key][1].append(new_line)
                 new_line += 1
         elif in_hunk and key is not None and line.startswith("-"):
+            left -= 1
             removed[key].append(line[1:])
         elif in_hunk and key is not None and line.startswith(" ") and context is not None:
+            left -= 1
+            right -= 1
             context[key][0].append(line[1:])
             new_line += 1
+    if context is not None and (left or right or (out and not out.endswith("\n"))):
+        raise GitError("incomplete Git patch; stop concurrent writes and retry")
     return {k: (added.get(k, []), removed.get(k, [])) for k in added.keys() | removed.keys()}
 
 
@@ -277,10 +420,16 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
                  include_untracked: bool = False) -> Diff:
     if staged and include_untracked:
         raise ValueError("--include-untracked cannot combine with --staged")
+    with git_budget(_COLLECTION_SECONDS) as budget:
+        return _collect(root, base_ref, staged, include_untracked, budget)
+
+
+def _collect(root, base_ref, staged, include_untracked, budget):
     policy, commit, candidate = _commits(root, base_ref)
     cached = ["--cached"] if staged else []
     moves = ["--find-renames", "--find-copies", "--find-copies-harder"]
     status_out = _git(root, "diff", "--name-status", "-z", *moves, *cached, commit, "--")
+    statuses = _parse_name_status(status_out)
     # Force raw textual diffing. A changeset-controlled .gitattributes file must not
     # suppress detector input with ``-diff`` or invoke a textconv/external driver.
     # _patch_path strips a/ and b/. Pin both headers so user preferences
@@ -289,20 +438,24 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
         _FULL_CONTEXT, "--src-prefix=a/", "--dst-prefix=b/",
         "--no-color", "--text", "--no-ext-diff", "--no-textconv",
     )
-    unified_out = _git(root, "diff", *patch_options, *moves, *cached, commit, "--")
+
+    def patch(options, context):
+        out = _git(root, "diff", *patch_options, *options, *cached, commit, "--")
+        if out.count("\ndiff --git ") + out.startswith("diff --git ") < len(statuses):
+            raise GitError("incomplete Git patch; stop concurrent writes and retry")
+        return _parse_unified(out, context=context)
 
     context: dict[str, tuple[list[str], list[int]]] = {}
-    lines_by_path = _parse_unified(unified_out, context=context)
-    statuses = _parse_name_status(status_out)
+    lines_by_path = patch(moves, context)
     # A C100 patch contains no source lines. A copy introduces all destination
     # content, not just the edits relative to the still-existing source. Diffing
     # without move detection also respects --cached and Git's raw-text safeguards.
     copy_context: dict[str, tuple[list[str], list[int]]] = {}
-    copies = (_parse_unified(_git(
-        root, "diff", *patch_options, "--no-renames", *cached, commit, "--",
-    ), context=copy_context) if any(status == "C" for status, _, _ in statuses) else {})
+    copies = (patch(["--no-renames"], copy_context)
+              if any(status == "C" for status, _, _ in statuses) else {})
     files: list[DiffFile] = []
     for status, path, old_path in statuses:
+        budget.remaining()
         added, removed = (copies.get(path, ([], [])) if status == "C" else
                           lines_by_path.get(path, ([], [])))
         files.append(DiffFile(
@@ -313,7 +466,7 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
             candidate_lines=(copy_context if status == "C" else context).get(path, (None, []))[0],
             added_line_numbers=(copy_context if status == "C" else context).get(path, (None, []))[1],
         ))
-    untracked = _include_untracked(root, files) if include_untracked else set()
+    untracked = _include_untracked(root, files, budget) if include_untracked else set()
     diff = Diff(files=files, base_ref=base_ref, base_commit=policy,
                 comparison_commit=commit, candidate_commit=candidate)
     if policy != commit and files:
@@ -321,50 +474,87 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False,
     return diff
 
 
-def _include_untracked(root: str, files: list[DiffFile]) -> set[str]:
+def regular_chunks(path: Path):
+    """Never follow a replaced link or block opening a FIFO. Detect short reads."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or _reparse(info):
+        raise ValueError(f"expected a regular file: {path}")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or not os.path.samestat(info, current):
+            raise ValueError(f"file changed while opening: {path}")
+        size = 0
+        while chunk := stream.read(65536):
+            size += len(chunk)
+            if size > info.st_size:
+                break
+            yield chunk
+        if size != info.st_size or os.fstat(fd).st_mtime_ns != info.st_mtime_ns:
+            raise ValueError(f"incomplete or changing file: {path}")
+
+
+def _reparse(info):
+    return getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _include_untracked(root: str, files: list[DiffFile], budget: _Budget) -> set[str]:
     """Read non-ignored additions without modifying Git metadata or following links."""
     from .suites import contained
 
     paths = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
     if paths and not paths.endswith("\0"):
         raise ValueError("unterminated Git untracked paths")
+    if len(files) + paths.count("\0") > _MAX_FILES:
+        raise GitError(f"diff exceeded {_MAX_FILES} files; split the change and retry")
+    by_path = {file.path: file for file in files}
     names = paths.split("\0")[:-1]
     for path in names:
         target = Path(root) / path
         contained(root, str(Path(path).parent).replace(os.sep, "/"))
-        mode = target.lstat().st_mode
-        if stat.S_ISLNK(mode):
-            content = os.fsencode(os.readlink(target))
-        elif stat.S_ISREG(mode):
-            # O_NONBLOCK also prevents a replaced file/FIFO from hanging the gate.
-            fd = os.open(target, os.O_RDONLY | getattr(os, "O_BINARY", 0)
-                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-            with os.fdopen(fd, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise ValueError(f"untracked path is not a regular file: {path}")
-                content = stream.read()
-        else:
-            raise ValueError(f"unsupported untracked file type: {path}")
+        try:
+            if stat.S_ISLNK(target.lstat().st_mode):
+                content = os.fsencode(os.readlink(target))
+                budget.consume(content)
+            else:
+                content = bytearray()
+                for chunk in regular_chunks(target):
+                    budget.consume(chunk)
+                    content.extend(chunk)
+        except check_budget.BudgetExceeded:
+            raise
+        except (OSError, ValueError) as exc:
+            raise GitError(f"cannot read {path}: {exc}; check file type and permissions and retry") from exc
+        if content and not content.endswith(b"\n"):
+            budget.consume(b"", final_line=True)
         lines = content.decode("utf-8", "surrogateescape").split("\n")
         if lines[-1] == "":
             lines.pop()
-        previous = next((file for file in files if file.path == path), None)
-        if previous is not None:
-            # A staged deletion can leave an untracked replacement at the same path.
-            if previous.status != "D":
-                raise ValueError(f"ambiguous tracked/untracked path: {path}")
-            files.remove(previous)
+        previous = by_path.pop(path, None)
+        # A staged deletion can leave an untracked replacement at the same path.
+        if previous is not None and previous.status != "D":
+            raise ValueError(f"ambiguous tracked/untracked path: {path}")
         before = previous.removed if previous else []
+        if before == lines and previous:
+            continue
+        if len(before) * len(lines) > _MAX_COMPARISONS:
+            raise GitError(f"replacement comparison too large: {path}; stage the replacement and retry")
+        if not before:
+            by_path[path] = DiffFile(path=path, status="M" if previous else "A", added=lines,
+                                     is_test=_is_test(path), language=_language(path),
+                                     candidate_lines=lines, added_line_numbers=list(range(1, len(lines) + 1)))
+            continue
         added, removed, numbers = [], [], []
-        for tag, i, j, k, end in difflib.SequenceMatcher(None, before, lines, autojunk=False).get_opcodes():
+        matcher = difflib.SequenceMatcher(None, before, lines, autojunk=False)
+        for tag, i, j, k, end in matcher.get_opcodes():
             if tag in ("replace", "delete"):
                 removed.extend(before[i:j])
             if tag in ("replace", "insert"):
                 added.extend(lines[k:end])
                 numbers.extend(range(k + 1, end + 1))
-        if previous and not added and not removed:
-            continue
-        files.append(DiffFile(path=path, status="M" if previous else "A", added=added,
-                              removed=removed, is_test=_is_test(path), language=_language(path),
-                              candidate_lines=lines, added_line_numbers=numbers))
+        by_path[path] = DiffFile(path=path, status="M", added=added, removed=removed,
+                                 is_test=_is_test(path), language=_language(path),
+                                 candidate_lines=lines, added_line_numbers=numbers)
+    files[:] = by_path.values()
     return set(names)

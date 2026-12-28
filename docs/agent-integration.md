@@ -172,18 +172,38 @@ Configured outcomes include `passed`, `failed`, `timeout`, `unknown`, `unavailab
 and `interrupted`. Empty strings, nulls and empty arrays are intentional absence
 values. They do not establish successful verification.
 
-## Per-turn cost
+## Collection and preparation limits
 
-Collection runs full-context diffing with `--find-copies-harder`, sometimes followed
-by another full diff for copy destinations. Large unchanged sources increase copy
-search cost. Large changed files increase memory and output. Untracked file reads
-are also unbounded. Base measurement runs another suite and scans dependency inputs.
-Staged runs may copy `node_modules`. Configured mode executes every suite each time.
+| Phase | Limits |
+| --- | --- |
+| Diff collection | 120 seconds, 25,000 paths, 32 MiB and 1,000,000 lines across Git output and untracked content |
+| Each snapshot | 300 seconds for preparation, including dependency scans and copying. The checkout and installed `node_modules` each allow 2 GiB and 250,000 entries, including directories. |
+| Frozen-base dependency comparison | 250,000 entries scanned per tree, with up to 32 MiB and 1,000,000 lines of dependency inputs per tree |
 
-Provision reviewed baselines once per immutable base and dependency state instead
-of measuring them every turn. Measure diff/runner time on representative large
-repositories before making this a per-turn gate. A follow-up can add bounded copy
-detection and a total diff byte limit. Budget exhaustion must return failure,
-never silently truncate analysis. Reducing context needs detector regression tests
-because lexical checks use unchanged surrounding code. No performance claim or
-large-repository benchmark is made by this change.
+Collection and preparation count toward the shared check deadline. Each Git
+command gets the least of 60 seconds, the remaining phase time and the remaining
+check time. Mandatory worktree removal attempts share a two-second grace period
+after the check deadline. Each command has a 128 KiB diagnostic limit.
+Git output is checked as it arrives. The byte and line limits include full
+context and the extra patch needed for copies. The same output limits apply to
+Git snapshot listings. If an untracked file replaces a staged deletion and the
+old and new line counts multiply to more than 4,000,000, stage the replacement
+before retrying. This avoids a potentially quadratic comparison.
+
+Snapshot preparation counts blob sizes before checkout and checks actual sizes
+and paths afterward. Submodules remain unpopulated. A shorter regular file
+requires a `working-tree-encoding` or `filter` attribute in the checkout's Git
+attributes. Missing tracked files still block preparation. Git access warnings
+for paths inside the repository or of uncertain location also block collection.
+
+Snapshot links must be relative and stay inside the snapshot. They may point
+to missing fixtures or parent directories. Installed package links must resolve
+both before and after copying, within `node_modules` or to a workspace package
+directory inside the tree. Junctions, special files and unreadable entries
+block preparation.
+
+Exceeding a limit returns exit 3 with a `tool_error`. Split the change, remove
+unneeded generated files or prune unused installed packages, then retry.
+These limits cover collection and preparation only. They do not cap Git's own
+memory, disk expansion by checkout filters or the duration of a blocking
+filesystem operation. Keep external resource limits in place for the full gate.
