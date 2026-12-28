@@ -105,7 +105,7 @@ def test_broken_commit_is_blocked(checkout, args):
         git("add", "-A", cwd=repo)
     at = args.index("--") if "--" in args else len(args)
     out = git(*args[:at], "-m", "change", *args[at:], cwd=repo, code=1)
-    assert "tests failed on a clean re-run" in out and "started itself" not in out
+    assert "tests failed on a clean re-run: test_app.py::test_total\n" in out
     assert git("log", "--format=%s", cwd=repo).split() == ["base"]
     assert (" M" if args != ["commit"] else "M ") + " app.py" in git("status", "--porcelain", cwd=repo)
 

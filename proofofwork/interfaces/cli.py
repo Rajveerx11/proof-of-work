@@ -23,6 +23,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         suite_base=args.suite_base,
         suites_file=args.suites_file,
         include_untracked=args.include_untracked,
+        **({} if args.replay else {"replay": False}),
         staged=args.staged,
         run_tests=not args.no_tests,
         test_python=args.test_python,
@@ -346,6 +347,8 @@ def _build_parser() -> argparse.ArgumentParser:
     c.add_argument("--staged", action="store_true")
     c.add_argument("--include-untracked", action="store_true",
                    help="include non-ignored untracked files without writing Git metadata")
+    c.add_argument("--no-replay", action="store_false", dest="replay",
+                   help="do not run the original tests against the change; recorded in the verdict")
     c.add_argument("--no-tests", action="store_true", help="detector-only evidence; no test/coverage pass")
     c.add_argument("--test-python", type=os.path.abspath,
                    help="Python interpreter for candidate pytest and coverage subprocesses")

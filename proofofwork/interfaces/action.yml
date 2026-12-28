@@ -29,6 +29,10 @@ inputs:
     description: "strict (default), or advisory; advisory is not a human approval."
     required: false
     default: "strict"
+  replay:
+    description: "Run the original tests against the change (default). Turn off only after a person reviewed it."
+    required: false
+    default: "true"
 outputs:
   exit-code:
     description: "0 passed, 1 failed the check, 3 evidence missing. Set when the gate or its input checks ran."
@@ -70,6 +74,7 @@ runs:
         COVERAGE_POLICY: ${{ inputs.coverage-policy }}
         MEASURE_BASE_COVERAGE: ${{ inputs.measure-base-coverage }}
         INTEGRITY_POLICY: ${{ inputs.integrity-policy }}
+        REPLAY: ${{ inputs.replay }}
       run: |
         trap 'echo "exit-code=$?" >> "${GITHUB_OUTPUT:-/dev/null}"' EXIT
         case "${BASE:+input}$GITHUB_EVENT_NAME" in
@@ -106,6 +111,7 @@ runs:
         case "$INTEGRITY_POLICY" in strict|advisory) ;; *) echo "Invalid integrity policy" >&2; exit 1 ;; esac
         flags=()
         case "${MEASURE_BASE_COVERAGE:-false}" in true) flags+=(--measure-base-coverage) ;; false) ;; *) echo "Invalid base measurement input" >&2; exit 1 ;; esac
+        case "${REPLAY:-true}" in true) ;; false) flags+=(--no-replay) ;; *) echo "Invalid replay input" >&2; exit 1 ;; esac
         case "$MUTATION" in true) flags+=(--mutation) ;; false) ;; *) echo "Invalid mutation input" >&2; exit 1 ;; esac
         # Ask Python for its path: the name can be a shim, or lack .exe on Windows.
         if test_python=$("$PROJECT_PYTHON" -I -c 'import sys; sys.stdout.write(sys.executable)'); then

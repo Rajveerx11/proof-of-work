@@ -31,7 +31,7 @@ is not an unskippable security boundary.
 $ proof-of-work check --base origin/main
 FAIL
   - block fake-pass:sys-exit: hard exit added in a test, passes without running (test_pay.py:1)
-  - tests failed on a clean re-run
+  - tests failed on a clean re-run: tests/test_refund.py::test_full_refund
   - warn removed-test-fn: test function removed: test_refund
 # exit code 1, the commit or CI is blocked
 ```
@@ -91,6 +91,7 @@ git diff ──▶ deterministic checks ──▶ re-run real tests ──▶ co
 | Weakened/removed asserts, removed test functions, added `skip`/`only`/`xfail`, loss of test discovery on rename | **block** under source-tree strict policy (v0.2.0: warn) | deterministic heuristics + policy |
 | Preserved test rename, surviving mutants | **warn** (does not fail alone) | deterministic detector |
 | Real tests fail on a clean re-run | **block** | test runner |
+| A changed test hides broken behavior: the tests from before the change fail on the new code | **block** (unreleased source) | [original-test replay](docs/original-test-replay.md) |
 | "Does this diff weaken verification or miss the task?" | metadata only | LLM judge (advisory, bring your own key) |
 
 A verdict **fails** if any block signal fires or the real tests fail. Python and JS/TS
@@ -153,7 +154,7 @@ differ, provision the reviewed base separately and review a committed floor firs
 
 Source-tree flags include `--staged`, `--base <ref>`, `--suite-base <reviewed-ref>`,
 `--measure-base-coverage`, `--coverage-policy required|test-only`,
-`--integrity-policy strict|advisory`, `--no-tests`, `--mutation`,
+`--integrity-policy strict|advisory`, `--no-replay`, `--no-tests`, `--mutation`,
 `--update-baseline`, `--json`, `--judge` and `--db <path>`. Run `check --help` on
 **your installed revision**; not all source flags exist in v0.2.0.
 `--include-untracked` adds new files to analysis. `--suites-file <path>` loads suites
@@ -472,6 +473,7 @@ proofofwork/
 
 - [Install, update and sync local checkouts](docs/installation.md)
 - [Current hardening status and remaining blockers](docs/production-hardening-status.md)
+- [Original-test replay](docs/original-test-replay.md)
 - [Coverage, trusted baselines and migration](docs/coverage-policy.md)
 - [Integrity policy and heuristic limits](docs/integrity-policy.md)
 - [Reviewed multi-package suites](docs/configured-suites.md)

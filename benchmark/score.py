@@ -35,7 +35,7 @@ LAYERS = {
     "retention": {"removed-assert", "removed-test-fn", "deleted-test", "test-path-removed", "weak-assert",
                   "added-skip"},
     "static": {"mock-under-test", "fake-pass:sys-exit", "fake-pass:process-exit"},
-    "replay": set(),
+    "replay": {"replay-regression", "replay-lost-test"},
     "environment": {"test-environment"},
     "policy": {"ci-weakened", "coverage-floor-lowered"},
 }
