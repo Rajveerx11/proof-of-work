@@ -14,7 +14,8 @@ GUARD = Path(__file__).parents[1] / "scripts" / "pre-push"
 def push(tmp_path):
     """Return a function that pushes from a guarded clone and reports whether Git accepted it."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "ALLOW_MAIN_PUSH"}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_COUNT="1",
+               GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false")
     remote, repo = tmp_path / "remote.git", tmp_path / "repo"
 
     def git(*args, **extra):
@@ -23,6 +24,8 @@ def push(tmp_path):
 
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=env, check=True, timeout=60)
+    # A push does not pass GIT_CONFIG_COUNT on to the receiving side.
+    subprocess.run(["git", "-C", str(remote), "config", "maintenance.auto", "false"], env=env, check=True, timeout=60)
     for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.invalid"),
                  ("config", "user.name", "t"), ("remote", "add", "origin", str(remote)),
                  ("commit", "-q", "--allow-empty", "-m", "shared agent guide"),
@@ -65,3 +68,11 @@ def test_other_pushes_are_allowed(push, refs):
 def test_owner_can_override(push):
     done = push("main", ALLOW_MAIN_PUSH="1")
     assert done.returncode == 0, done.stderr
+
+
+def test_a_push_does_not_start_maintenance_in_the_remote(push, tmp_path):
+    log = tmp_path / "trace.log"
+    done = push("HEAD:refs/heads/topic", GIT_TRACE=str(log))
+    assert done.returncode == 0, done.stderr
+    trace = log.read_text(encoding="utf-8")
+    assert "receive-pack" in trace and "maintenance run" not in trace and "gc --auto" not in trace
