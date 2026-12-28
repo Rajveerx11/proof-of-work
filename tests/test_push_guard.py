@@ -68,3 +68,11 @@ def test_other_pushes_are_allowed(push, refs):
 def test_owner_can_override(push):
     done = push("main", ALLOW_MAIN_PUSH="1")
     assert done.returncode == 0, done.stderr
+
+
+def test_a_push_does_not_start_maintenance_in_the_remote(push, tmp_path):
+    log = tmp_path / "trace.log"
+    done = push("HEAD:refs/heads/topic", GIT_TRACE=str(log))
+    assert done.returncode == 0, done.stderr
+    trace = log.read_text(encoding="utf-8")
+    assert "receive-pack" in trace and "maintenance run" not in trace and "gc --auto" not in trace
