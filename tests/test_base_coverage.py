@@ -6,7 +6,8 @@ import json
 import pytest
 
 from proofofwork import engine
-from proofofwork.core import runner
+from proofofwork.core import gitdiff, runner
+from proofofwork.core.detector.coverage_delta import baseline_exists, read_baseline_metadata
 from proofofwork.interfaces.cli import main
 from proofofwork.log.envelope import build_envelope
 from proofofwork.types import TestResult
@@ -434,3 +435,49 @@ def test_uv_lock_registry_source_cannot_hide_local_artifact(tmp_path):
         'source={registry="https://pypi.org/simple"}\nwheels=[{url="file:helper.whl"}]\n')
     with pytest.raises(ValueError, match='independent base provisioning'):
         engine._check_base_dependencies(str(tmp_path), str(tmp_path), {'python'})
+
+
+def _lose_baseline_object(root, base):
+    """Delete the committed baseline's object, as a damaged or partial clone would."""
+    blob = git(root, 'rev-parse', f'{base}:.proofofwork/baseline.json').strip()
+    path = root / '.git' / 'objects' / blob[:2] / blob[2:]
+    path.chmod(0o644)
+    path.unlink()
+
+
+@pytest.mark.parametrize('extra', [
+    ['--coverage-policy', 'test-only'], ['--measure-base-coverage'], [], ['--staged'],
+])
+def test_unreadable_trusted_baseline_never_counts_as_absent(tmp_path, capsys, extra):
+    base = repo(tmp_path, payload(100))
+    _lose_baseline_object(tmp_path, base)
+    code = main(['check', '--root', str(tmp_path), '--base', base, '--json', *extra])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3, verdict['reasons']
+    assert not verdict['passed'] and verdict['tool_error']
+    assert 'coverage-baseline-error' in {finding['rule'] for finding in verdict['findings']}
+    assert not verdict['tests']['ran']
+
+
+@pytest.mark.parametrize('failing', ['ls-tree', 'show'])
+def test_git_timeout_reading_baseline_blocks_test_only(monkeypatch, tmp_path, capsys, failing):
+    base = repo(tmp_path, payload(100))
+    real = gitdiff._git
+
+    def flaky(root, *args):
+        if args[0] in (failing, 'cat-file') and any('baseline.json' in arg for arg in args):
+            raise gitdiff.GitError('git command exceeded 60 seconds')
+        return real(root, *args)
+
+    monkeypatch.setattr(gitdiff, '_git', flaky)
+    code = main(['check', '--root', str(tmp_path), '--base', base, '--json',
+                 '--coverage-policy', 'test-only'])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3 and not verdict['passed']
+    assert 'exceeded 60 seconds' in verdict['tool_error']
+
+
+def test_absent_baseline_is_still_recognized(tmp_path):
+    base = repo(tmp_path)
+    assert baseline_exists(str(tmp_path), base_ref=base) is False
+    assert read_baseline_metadata(str(tmp_path), base_ref=base) is None

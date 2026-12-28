@@ -36,6 +36,9 @@ the installed Git commit as well as the package version.
 
 ### Fixed
 
+- A committed coverage baseline that Git cannot read, because of a timeout or a damaged or
+  partial clone, now blocks with exit 3. It previously counted as no baseline, which let
+  `--coverage-policy test-only` pass and let base measurement replace the reviewed floor.
 - Git commands time out after 60 seconds. Failed worktree creation explains the
   writable Git metadata requirement and returns CLI exit 3. Read-only Git base
   measurement and staged execution remain unsupported; no fallback runs.

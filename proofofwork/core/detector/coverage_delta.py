@@ -22,22 +22,23 @@ def baseline_path(root: str, *, staged: bool = False) -> str:
     return os.path.join(root, _BASELINE)
 
 
+def _committed(root: str, ref: str) -> bool:
+    """Whether a commit lists a baseline. Raises GitError when Git cannot say.
+
+    A listing stays distinguishable from a failure. An object lookup does not: it fails the
+    same way for an absent path, a damaged object and a timeout.
+    """
+    from ..gitdiff import _git
+    return bool(_git(root, "ls-tree", "-z", "--full-tree", ref, "--",
+                     ".proofofwork/baseline.json"))
+
+
 def baseline_exists(root: str, *, staged: bool = False,
                     base_ref: str | None = None) -> bool:
     if base_ref is not None:
-        from ..gitdiff import _git
-        try:
-            _git(root, "cat-file", "-e", f"{base_ref}:.proofofwork/baseline.json")
-            return True
-        except RuntimeError:
-            return False
-    if staged:
-        from ..gitdiff import _git
-        try:
-            _git(root, "cat-file", "-e", "HEAD:.proofofwork/baseline.json")
-            return True
-        except RuntimeError:
-            pass
+        return _committed(root, base_ref)
+    if staged and _committed(root, "HEAD"):
+        return True
     return os.path.lexists(baseline_path(root, staged=staged))
 
 
@@ -53,23 +54,22 @@ def coverage_identity(tests: TestResult) -> list[str]:
 
 def read_baseline_metadata(root: str, *, staged: bool = False,
                            base_ref: str | None = None, local_only: bool = False) -> dict | None:
+    """None means absent or malformed. GitError means a committed baseline could not be read."""
+    from ..gitdiff import _git
+    ref = base_ref if base_ref is not None else "HEAD" if staged and not local_only else None
+    content = None
+    if ref is not None:
+        if _committed(root, ref):
+            content = _git(root, "show", f"{ref}:.proofofwork/baseline.json")
+        elif base_ref is not None:
+            return None
     try:
-        if base_ref is not None:
-            from ..gitdiff import _git
-            content = _git(root, "show", f"{base_ref}:.proofofwork/baseline.json")
-        elif staged and not local_only:
-            from ..gitdiff import _git
-            try:
-                content = _git(root, "show", "HEAD:.proofofwork/baseline.json")
-            except RuntimeError:
-                with open(baseline_path(root, staged=True), encoding="utf-8") as f:
-                    content = f.read()
-        else:
+        if content is None:
             with open(baseline_path(root, staged=staged), encoding="utf-8") as f:
                 content = f.read()
         data = json.loads(content)
         return data if isinstance(data, dict) else None
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
