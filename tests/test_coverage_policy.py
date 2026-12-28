@@ -213,6 +213,15 @@ def test_actual_baseline_comparison_positive_and_negative(tmp_path):
     assert coverage_findings(negative, 100, require_coverage=True)[0].rule == "coverage-drop"
 
 
+def test_a_pytest_crash_is_reported_apart_from_a_run_without_tests(tmp_path):
+    (tmp_path / "test_app.py").write_text("import pytest\n\ndef test_value():\n    pytest.skip('later')\n")
+    skipped = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+    assert not skipped.ran and "did not finish" not in skipped.raw
+    (tmp_path / "conftest.py").write_text("def pytest_sessionstart():\n    raise RuntimeError\n")
+    crashed = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+    assert not crashed.ran and "pytest did not finish (exit code 3)" in crashed.raw
+
+
 @pytest.mark.parametrize("collect_coverage", [True, False])
 def test_actual_python_collection_only_cannot_claim_execution(tmp_path, collect_coverage):
     (tmp_path / "test_app.py").write_text("def test_value():\n    assert 1 == 1\n")

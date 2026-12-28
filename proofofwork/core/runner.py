@@ -113,6 +113,8 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
         executed = _executed_pytest(witness)
         if not executed:
             detail += "\npytest execution unavailable (missing witness or non-execution mode)"
+        if run.code not in (0, 1, 5):  # all passed or skipped, some failed, none collected
+            detail += f"\npytest did not finish (exit code {run.code})"
         return TestResult(ran=executed, passed=(run.code == 0 and not run.timed_out and executed),
                           coverage=coverage, framework="pytest", raw=_tail(run) + detail)
 

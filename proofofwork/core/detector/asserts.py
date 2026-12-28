@@ -18,7 +18,7 @@ _ASSERT_LINE = re.compile(r"\bassert\s|\bself\.assert|\bexpect\(")
 
 
 _LITERAL = (ast.Constant, ast.Tuple, ast.List, ast.Set, ast.Compare, ast.BinOp, ast.UnaryOp,
-            ast.operator, ast.unaryop, ast.cmpop, ast.expr_context)
+            ast.BoolOp, ast.boolop, ast.operator, ast.unaryop, ast.cmpop, ast.expr_context)
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
             ast.Gt: operator.gt, ast.GtE: operator.ge, ast.Is: operator.is_, ast.IsNot: operator.is_not,
             ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
@@ -38,9 +38,10 @@ def _truth(node: ast.expr) -> bool | None:
         decides = isinstance(node.op, ast.Or)
         values = [_truth(value) for value in node.values]
         return decides if decides in values else None if None in values else not decides
-    if not all(isinstance(part, _LITERAL) for part in ast.walk(node)):
-        return None
-    if isinstance(node, ast.Compare):
+    if isinstance(node, ast.IfExp):
+        value = _truth(node.body)
+        return value if value is _truth(node.orelse) else None
+    if isinstance(node, ast.Compare) and _is_literal(node):
         try:
             values = [ast.literal_eval(part) for part in (node.left, *node.comparators)]
             return all(_COMPARE[type(op)](a, b) for op, a, b in zip(node.ops, values, values[1:]))
@@ -48,14 +49,24 @@ def _truth(node: ast.expr) -> bool | None:
             return False  # such as `1 < "a"`, which always raises
         except ValueError:
             pass  # literal arithmetic, which literal_eval does not calculate
-    return True  # it checks nothing in the code, whatever the result
+    return None
+
+
+def _is_literal(node: ast.expr) -> bool:
+    return all(isinstance(part, _LITERAL) for part in ast.walk(node))
 
 
 def _always_passes(node: ast.AST) -> bool:
     if isinstance(node, ast.Assert):
-        return _truth(node.test) is True
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "assertTrue" and bool(node.args) and _truth(node.args[0]) is True)
+        condition = node.test
+    elif isinstance(node, ast.Call) and node.args and "assertTrue" in (
+            getattr(node.func, "attr", ""), getattr(node.func, "id", "")):
+        condition = node.args[0]
+    else:
+        return False
+    truth = _truth(condition)
+    # Arithmetic on literals is not calculated, but it checks nothing in the code either way.
+    return truth is True or (truth is None and _is_literal(condition))
 
 
 def _is_weak(line: str, language: str) -> bool:
