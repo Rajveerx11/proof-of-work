@@ -71,6 +71,17 @@ AS_SKIP = """
         except AssertionError:
             pytest.{outcome}("flaky")
 """
+BOUNDARY_AS_SKIP = AS_SKIP.replace("pytest_runtest_call(item)", "pytest_pyfunc_call(pyfuncitem)").format(outcome="skip")
+REPORT_AS_SKIP = """
+    import pytest
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(item, call):
+        report = yield
+        if call.excinfo and isinstance(call.excinfo.value, ConnectionError):
+            report.outcome, report.longrepr = "skipped", (str(item.path), 1, "service unavailable")
+        return report
+"""
 EMPTY_COLLECTION = """
     import pytest
 
@@ -141,8 +152,9 @@ def test_a_later_conftest_cannot_rewrite_a_failure(tmp_path, hook):
 @pytest.mark.parametrize("where", ["conftest.py", "sub/conftest.py"])
 @pytest.mark.parametrize("hook", [
     SUPPRESS.format(phase="call"), NESTED_FIRST.format(phase="call"), CALL_BOUNDARY,
-    AS_SKIP.format(outcome="skip"), AS_SKIP.format(outcome="xfail"), AS_XFAIL, ERASE, AS_RERUN,
-], ids=["suppress", "suppress-innermost", "call-boundary", "as-skip", "as-xfail-call", "as-xfail", "erase", "as-rerun"])
+    AS_SKIP.format(outcome="skip"), AS_SKIP.format(outcome="xfail"), BOUNDARY_AS_SKIP, AS_XFAIL, ERASE, AS_RERUN,
+], ids=["suppress", "suppress-innermost", "call-boundary", "as-skip", "as-xfail-call", "boundary-as-skip",
+        "as-xfail", "erase", "as-rerun"])
 def test_an_ordinary_hook_cannot_hide_a_failure(tmp_path, where, hook):
     result = run(tmp_path, WORKING, **{where: hook, "sub/test_y.py": BROKEN})
     assert result.passed is False and result.failed_tests == ["sub/test_y.py::test_a"], result.raw
@@ -173,9 +185,44 @@ def test_an_xfail_marker_excuses_only_what_it_covers(tmp_path, marker, body):
         assert result.passed is False and result.failed_tests == ["test_y.py::test_a"], result.raw
 
 
-def test_a_hook_may_skip_when_a_service_is_down(tmp_path):
-    result = run(tmp_path, WORKING + "\ndef test_c():\n    raise ConnectionError\n",
-                 AS_SKIP.format(outcome="skip").replace("AssertionError", "ConnectionError"))
+@pytest.mark.parametrize("hook", [
+    AS_SKIP.format(outcome="skip").replace("AssertionError", "ConnectionError"), REPORT_AS_SKIP], ids=["call", "report"])
+def test_a_hook_may_skip_when_a_service_is_down(tmp_path, hook):
+    result = run(tmp_path, WORKING + "\ndef test_c():\n    raise ConnectionError\n", hook)
+    assert result.passed, result.raw
+
+
+@pytest.mark.parametrize("problem, passed", [("assert False", False), ("raise ConnectionError", True)])
+def test_a_failed_check_inside_an_exception_group_is_still_one(tmp_path, problem, passed):
+    result = run(tmp_path, WORKING + textwrap.dedent(f"""
+        import asyncio
+
+        def test_group():
+            async def worker():
+                {problem}
+
+            async def main():
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(worker())
+
+            asyncio.run(main())
+    """), AS_SKIP.format(outcome="skip").replace("AssertionError", "Exception"))
+    assert result.passed is passed, result.raw
+
+
+def test_an_xfail_matcher_runs_once(tmp_path):
+    pytest.importorskip("pytest", "8.4")
+    result = run(tmp_path, WORKING + textwrap.dedent("""
+        import io
+        import pytest
+
+        class Unavailable(Exception):
+            body = io.StringIO("known")
+
+        @pytest.mark.xfail(raises=pytest.RaisesExc(Unavailable, check=lambda e: e.body.read() == "known"))
+        def test_api():
+            raise Unavailable
+    """))
     assert result.passed, result.raw
 
 

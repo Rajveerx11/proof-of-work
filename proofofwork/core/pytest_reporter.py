@@ -55,7 +55,8 @@ class Innermost:
     def _watch(self, item, when: str):
         self.raised.pop((item.nodeid, when), None)  # a plugin may run a test again
         outcome = yield
-        if outcome.excinfo:
+        # An inner hook may have seen a failed check that an outer one then turned into something else.
+        if outcome.excinfo and not _failed_check(self.raised.get((item.nodeid, when))):
             self.raised[item.nodeid, when] = outcome.excinfo[1]
 
 
@@ -120,7 +121,7 @@ class Reporter:
         problem = excinfo.value if excinfo else raised
         # A hook may turn an error, such as an unreachable server, into a skip, which is no evidence of
         # success. It may not do that to a failed check or make an error disappear.
-        if isinstance(raised, (AssertionError, pytest.fail.Exception)):
+        if _failed_check(raised):
             problem = raised
         if problem is None:
             raw = "failed" if call.when == "call" and _strict_pass(item) else "passed"
@@ -129,7 +130,8 @@ class Reporter:
         elif isinstance(problem, pytest.xfail.Exception):
             raw = "xfailed"
         else:
-            raw = "failed-as-marked" if _expected(item, problem) else "failed"
+            raw = ("failed-as-marked" if _expected(item, problem)
+                   else "failed" if _failed_check(problem) else "error")
         # Kept on the report itself, so it survives the trip from an xdist worker.
         setattr(outcome.get_result(), _RAW, raw)
 
@@ -151,7 +153,8 @@ class Reporter:
                 self.failed.add(test)
             return
         expected_failure = report.skipped and raw in ("xfailed", "failed-as-marked")
-        if raw.startswith("failed") and not report.failed and not expected_failure:
+        allowed = expected_failure or (raw == "error" and report.skipped)
+        if raw in ("failed", "failed-as-marked", "error") and not report.failed and not allowed:
             self.rewritten.add(test)
         if report.failed or test in self.rewritten:
             self.failed.add(test)
@@ -187,6 +190,12 @@ class Reporter:
         yield
 
 
+def _failed_check(problem: BaseException | None) -> bool:
+    if isinstance(problem, BaseExceptionGroup):  # such as from asyncio.TaskGroup
+        return any(_failed_check(inner) for inner in problem.exceptions)
+    return isinstance(problem, (AssertionError, pytest.fail.Exception))
+
+
 def _strict_pass(item) -> bool:
     marked = item.stash.get(xfailed_key, None) if xfailed_key else None
     return bool(marked and marked.strict and not item.config.option.runxfail)
@@ -201,9 +210,11 @@ def _expected(item, problem: BaseException) -> bool:
     marked = item.stash.get(xfailed_key, None)
     if not marked:
         return False
-    if marked.raises is None or isinstance(marked.raises, (type, tuple)):
-        return marked.raises is None or isinstance(problem, marked.raises)
-    return bool(marked.raises.matches(problem))  # such as pytest.RaisesExc
+    if isinstance(marked.raises, (type, tuple)):
+        return isinstance(problem, marked.raises)
+    # None covers everything. A matcher such as pytest.RaisesExc may run project code, and pytest has
+    # already asked it once, so take pytest's answer.
+    return True
 
 
 def pytest_configure(config):
