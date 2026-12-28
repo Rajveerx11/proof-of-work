@@ -500,7 +500,8 @@ def _commit_baseline_entry(root, mode, path='.proofofwork/baseline.json'):
 @pytest.mark.parametrize('mode, path', [
     ('120000', '.proofofwork/baseline.json'),
     ('100644', '.proofofwork/baseline.json/floor.json'),
-], ids=['symlink', 'directory'])
+    ('120000', '.proofofwork'),
+], ids=['symlink', 'directory', 'symlinked-parent'])
 @pytest.mark.parametrize('extra', [[], ['--staged'], ['--coverage-policy', 'test-only']])
 def test_baseline_must_be_a_regular_committed_file(tmp_path, capsys, mode, path, extra):
     root = tmp_path / 'project'

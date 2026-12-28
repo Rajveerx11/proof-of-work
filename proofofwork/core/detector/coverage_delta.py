@@ -34,6 +34,11 @@ def _committed(root: str, ref: str) -> str:
     from ..gitdiff import GitError, _git
     path = ".proofofwork/baseline.json"
     for options, name in ((["--full-tree"], path), ([], "./" + path)):
+        # A linked parent hides whatever it points to, so the path below it only looks absent.
+        parent = _git(root, "ls-tree", "-z", *options, ref, "--", ".proofofwork")
+        if parent and not parent.startswith("040000 tree "):
+            raise GitError("committed .proofofwork is not a directory; "
+                           "its coverage baseline is not a regular file")
         entry = _git(root, "ls-tree", "-z", *options, ref, "--", path)
         if entry and not entry.startswith(("100644 blob ", "100755 blob ")):
             raise GitError("committed coverage baseline is not a regular file")
