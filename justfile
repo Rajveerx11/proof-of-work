@@ -43,7 +43,7 @@ whitespace:
 
 # These run beside the gate, so they leave the shared pytest cache alone
 test:
-    uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider
+    uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider -n 4
 
 # Real Jest and Vitest coverage. Needs Node, npm and network access.
 js:

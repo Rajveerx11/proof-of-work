@@ -39,7 +39,7 @@ jobs:
       - name: Install reviewed dependencies and verify lock consistency
         run: uv sync --locked --extra dev
       - name: Run Python and Node-backed corpus and configured-suite tests
-        run: uv run --frozen pytest -q
+        run: uv run --frozen pytest -q -n auto
 
   lint:
     runs-on: ubuntu-latest
