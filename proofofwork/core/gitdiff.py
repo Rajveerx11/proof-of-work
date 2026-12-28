@@ -29,13 +29,14 @@ _MAX_BYTES = 32 * 1024 * 1024
 _MAX_LINES = 1_000_000
 _MAX_FILES = 25_000
 _MAX_COMPARISONS = 4_000_000
-SNAPSHOT_PREFIX = "proofofwork-snapshot-"
+# Trees that the gate made itself. The caller's repository variables never apply there.
+own_trees: set[str] = set()
 # Git exports these to hooks. They point at the caller's repository, whatever directory a command runs in.
 _REPOSITORY_VARIABLES = frozenset({
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
     "GIT_IMPLICIT_WORK_TREE", "GIT_INTERNAL_SUPER_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE"})
-_READS_INDEX = frozenset({"diff", "ls-files", "checkout-index", "check-attr"})
+_READS_INDEX = frozenset({"diff", "ls-files", "checkout-index", "check-attr", "check-ignore"})
 _FULL_CONTEXT = "--unified=2147483647"
 
 _TEST_DIR_MARKERS = ("/tests/", "/test/", "/__tests__/")
@@ -135,11 +136,14 @@ def without_repository() -> dict[str, str]:
 
 def _git_environment(cwd: str, command: str) -> dict[str, str]:
     env = {**without_repository(), "LC_ALL": "C"}
+    if cwd in own_trees:
+        return env
+    # A hook gets GIT_DIR alone, and then Git takes any directory for the top one. Both together are a choice.
+    keep = ["GIT_DIR", "GIT_WORK_TREE"] if {"GIT_DIR", "GIT_WORK_TREE"} <= os.environ.keys() else []
     # `git commit -a` and `git commit <path>` run the hook with a temporary index that holds the commit.
-    index = os.environ.get("GIT_INDEX_FILE")
-    if index and command in _READS_INDEX and SNAPSHOT_PREFIX not in cwd:
-        env["GIT_INDEX_FILE"] = os.path.abspath(index)
-    return env
+    if command in _READS_INDEX and os.environ.get("GIT_INDEX_FILE"):
+        keep.append("GIT_INDEX_FILE")
+    return {**env, **{name: os.path.abspath(os.environ[name]) for name in keep}}
 
 
 def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL, env=None):

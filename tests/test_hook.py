@@ -21,6 +21,11 @@ def test_total():
     assert total([1, 2]) == 3
 
 
+def test_tracked_files():
+    tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.split()
+    assert "app.py" in tracked and not [name for name in tracked if "forbidden" in name]
+
+
 def test_git(tmp_path):
     for args in (["init", "-q"], ["config", "user.name", "x"], ["config", "user.email", "x@example.invalid"],
                  ["commit", "-q", "--allow-empty", "-m", "made by a test"]):
@@ -100,6 +105,48 @@ def test_broken_commit_is_blocked(checkout, args):
     assert "tests failed on a clean re-run" in out and "started itself" not in out
     assert git("log", "--format=%s", cwd=repo).split() == ["base"]
     assert (" M" if args != ["commit"] else "M ") + " app.py" in git("status", "--porcelain", cwd=repo)
+
+
+@pytest.mark.parametrize("args", [["commit"], ["commit", "-a"]], ids=["index", "all"])
+def test_tests_see_the_tracked_files_of_the_commit(checkout, args):
+    repo, git = checkout
+    (repo / "forbidden.txt").write_text("x", encoding="utf-8")
+    git("add", "forbidden.txt", cwd=repo)
+    git(*args, "-m", "change", cwd=repo, code=1)
+    git("reset", "-q", cwd=repo)
+    (repo / "app.py").write_text(APP + "\n\nLIMIT = 3\n", encoding="utf-8")
+    git("commit", "-q", "-a", "-m", "change", cwd=repo)
+
+
+def test_a_repository_named_like_a_snapshot_is_still_the_callers(project, tmp_path):
+    repo, git = project
+    moved = repo.rename(tmp_path / "proofofwork-snapshot-mine")
+    precommit.install(str(moved))
+    (moved / "app.py").write_text(APP.replace("sum(values)", "0"), encoding="utf-8")
+    git("commit", "-a", "-m", "change", cwd=moved, code=1)
+
+
+def test_a_repository_chosen_by_both_variables_is_checked(project, tmp_path, monkeypatch):
+    repo, _ = project
+    (repo / ".git").rename(tmp_path / "store")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo))
+    assert main(["check", "--root", str(repo), "--base", "HEAD", "--no-tests"]) == 0
+
+
+def test_install_makes_an_ignored_hook_run_again(project, tmp_path):
+    repo, _ = project
+    path = Path(precommit.install(str(repo)))
+    path.chmod(0o644)
+    assert precommit.install(str(repo)) == str(path)
+    assert os.name == "nt" or os.access(path, os.X_OK)
+    other = tmp_path / "other"
+    other.write_text(precommit.HOOK_BODY, encoding="utf-8", newline="\n")
+    path.unlink()
+    path.symlink_to(other)
+    precommit.install(str(repo))
+    assert not path.is_symlink() and (os.name == "nt" or os.access(path, os.X_OK))
+    assert os.name == "nt" or not os.access(other, os.X_OK)
 
 
 def test_install_follows_the_configured_hooks_path(project):

@@ -26,7 +26,8 @@ def install(root: str = ".") -> str:
         raise ValueError(f"core.hooksPath points to {hooks}, outside this repository, so other repositories may "
                          "use it. Add `proof-of-work check --staged` to a hook there yourself")
     path = hooks / "pre-commit"
-    if path.is_file() and path.read_bytes() == HOOK_BODY.encode():
+    if path.is_file() and not path.is_symlink() and path.read_bytes() == HOOK_BODY.encode():
+        path.chmod(0o755)  # Git skips a hook that is not executable
         return str(path)
     hooks.mkdir(parents=True, exist_ok=True)
     if path.exists() or path.is_symlink():  # keep every earlier hook

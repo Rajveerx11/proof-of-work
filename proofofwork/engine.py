@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .core import budget
 from .core.budget import BudgetExceeded
-from .core.gitdiff import SNAPSHOT_PREFIX, _Budget, _reparse, git_budget, regular_chunks
+from .core.gitdiff import _Budget, _reparse, git_budget, own_trees, regular_chunks
 from .core.sandbox import RequiredCommands, SandboxError
 from .types import Diff, Finding, MutationResult, Severity, TestResult, Verdict
 
@@ -811,14 +811,23 @@ def _snapshot_paths(root, ref, staged, budget):
     return paths
 
 
+def _copy_index(root: str, snapshot: str) -> None:
+    """Let tests that ask Git for the tracked files see those of the candidate."""
+    from .core.gitdiff import _git, _git_with_input
+
+    top = _git(root, "rev-parse", "--show-toplevel").removesuffix("\n")
+    _git_with_input(snapshot, _git(top, "ls-files", "-s", "-z"), "update-index", "-z", "--index-info")
+
+
 @contextmanager
 def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
     """Share preparation limits across checkout, validation and installed packages."""
     from .core.gitdiff import _git
 
-    with tempfile.TemporaryDirectory(prefix=SNAPSHOT_PREFIX) as directory:
+    with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
         snapshot = os.path.join(directory, "tree")
         created = False
+        own_trees.add(snapshot)
         try:
             with git_budget(_PREPARATION_SECONDS) as budget:
                 expected = _snapshot_paths(root, ref, staged, budget)
@@ -827,11 +836,13 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
                 created = True
                 if staged:
                     _git(root, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
+                    _copy_index(root, snapshot)
                 _prepare_staged_dependencies(root, snapshot, languages, expected=expected,
                                              budget=budget, base=not staged)
                 env = _staged_python_env(root, snapshot, directory) if "python" in languages else None
             yield snapshot, env
         finally:
+            own_trees.discard(snapshot)
             if created or os.path.isfile(os.path.join(snapshot, ".git")):
                 try:
                     _git(root, "worktree", "remove", "--force", snapshot)
