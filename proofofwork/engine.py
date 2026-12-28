@@ -762,61 +762,45 @@ def _run_configured_tests(root: str, suites: list[dict], commit: str, *,
                           source_root=root, env=env)
 
 
-def _snapshot_paths(root, ref, staged, budget):
+def _snapshot_paths(root, ref, budget):
     """Bound checkout before materializing blobs. Count repeated objects per path."""
-    from .core.gitdiff import _git, _git_with_input
+    from .core.gitdiff import _git
 
-    listing = (_git(root, "ls-files", "--full-name", "-s", "-z") if staged else
-               _git(root, "ls-tree", "--full-tree", "-r", "-z", "-l", ref))
+    listing = _git(root, "ls-tree", "--full-tree", "-r", "-z", "-l", ref)
     if listing and not listing.endswith("\0"):
         raise _DependencyUnavailable("incomplete Git snapshot listing; check the index and retry")
     if listing.count("\0") > _SNAPSHOT_FILES:
         raise _DependencyUnavailable(f"snapshot exceeded {_SNAPSHOT_FILES} files; reduce the tree and retry")
     paths = {}
-    objects = []
     for record in listing.split("\0")[:-1]:
         budget.remaining()
         header, _, path = record.partition("\t")
         fields = header.split()
-        if not path or path in paths or len(fields) != (3 if staged else 4):
+        if not path or path in paths or len(fields) != 4:
             raise _DependencyUnavailable(f"invalid snapshot entry {path!r}; check the index and retry")
         mode = fields[0]
-        if staged and fields[2] != "0":
-            raise _DependencyUnavailable(f"unmerged snapshot entry {path!r}; resolve conflicts and retry")
         if mode == "160000":
             # A gitlink names a commit in another repository. Git leaves an empty directory.
             continue
         if mode not in {"100644", "100755", "120000"}:
             raise _DependencyUnavailable(f"unsupported snapshot entry {path!r}; check the index and retry")
-        if staged:
-            objects.append(fields[1] + "\n")
-            paths[path] = 0
-        else:
-            if fields[1] != "blob" or not fields[3].isdigit():
-                raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the tree and retry")
-            paths[path] = int(fields[3])
-
-    if objects:
-        output = _git_with_input(root, "".join(objects), "cat-file", "--batch-check=%(objecttype) %(objectsize)")
-        if not output.endswith("\n") or output.count("\n") != len(objects):
-            raise _DependencyUnavailable("incomplete Git object sizes; check the index and retry")
-        for path, line in zip(paths, output.splitlines(), strict=True):
-            budget.remaining()
-            kind, _, length = line.partition(" ")
-            if kind != "blob" or not length.isdigit():
-                raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the index and retry")
-            paths[path] = int(length)
+        if fields[1] != "blob" or not fields[3].isdigit():
+            raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the tree and retry")
+        paths[path] = int(fields[3])
     if sum(paths.values()) > _SNAPSHOT_BYTES:
         raise _DependencyUnavailable(f"snapshot exceeded {_SNAPSHOT_BYTES} bytes; reduce the tree and retry")
     return paths
 
 
-def _copy_index(root: str, snapshot: str) -> None:
-    """Let tests that ask Git for the tracked files see those of the candidate."""
+def _proposed_tree(root, directory):
+    """What Git would commit. It leaves out files that are only marked with `git add --intent-to-add`."""
     from .core.gitdiff import _git, _git_with_input
 
-    top = _git(root, "rev-parse", "--show-toplevel").removesuffix("\n")
-    _git_with_input(snapshot, _git(top, "ls-files", "-s", "-z"), "update-index", "-z", "--index-info")
+    source = os.path.join(root, _git(root, "rev-parse", "--git-path", "index").removesuffix("\n"))
+    index = os.path.join(directory, "index")  # Git updates the index it reads here, so use a copy
+    if os.path.exists(source):
+        shutil.copyfile(source, index)
+    return _git_with_input(root, None, "write-tree", index=index).strip()
 
 
 @contextmanager
@@ -830,13 +814,15 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
         own_trees.add(snapshot)
         try:
             with git_budget(_PREPARATION_SECONDS) as budget:
-                expected = _snapshot_paths(root, ref, staged, budget)
+                tree = _proposed_tree(root, directory) if staged else ref
+                expected = _snapshot_paths(root, tree, budget)
                 options = ["--no-checkout"] if staged else []
                 _git(root, "worktree", "add", "--detach", *options, snapshot, ref)
                 created = True
                 if staged:
-                    _git(root, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
-                    _copy_index(root, snapshot)
+                    # Tests that ask Git for the tracked files see those of the candidate.
+                    _git(snapshot, "read-tree", tree)
+                    _git(snapshot, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
                 _prepare_staged_dependencies(root, snapshot, languages, expected=expected,
                                              budget=budget, base=not staged)
                 env = _staged_python_env(root, snapshot, directory) if "python" in languages else None

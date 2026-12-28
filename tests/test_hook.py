@@ -12,6 +12,7 @@ from proofofwork.interfaces.cli import main
 APP = "def total(values):\n    return sum(values)\n"
 # A project whose own tests use Git, like many tools do.
 TESTS = """
+import os
 import subprocess
 
 from app import total
@@ -116,6 +117,27 @@ def test_tests_see_the_tracked_files_of_the_commit(checkout, args):
     git("reset", "-q", cwd=repo)
     (repo / "app.py").write_text(APP + "\n\nLIMIT = 3\n", encoding="utf-8")
     git("commit", "-q", "-a", "-m", "change", cwd=repo)
+
+
+def test_a_file_only_marked_for_adding_is_not_in_the_candidate(checkout):
+    repo, git = checkout
+    (repo / "test_app.py").write_text(TESTS + """
+
+def test_a_changed_app_needs_a_changelog():
+    git = ["git", "diff", "--cached", "--name-only", "HEAD"]
+    staged = subprocess.run(git, capture_output=True, text=True, check=True).stdout.split()
+    assert "app.py" not in staged or "changelog.txt" in staged
+    assert "changelog.txt" in staged or not os.path.exists("changelog.txt")
+""", encoding="utf-8")
+    git("add", "test_app.py", cwd=repo)
+    git("commit", "-q", "-m", "tests", cwd=repo)
+    (repo / "app.py").write_text(APP + "\n\nLIMIT = 3\n", encoding="utf-8")
+    (repo / "changelog.txt").write_text("", encoding="utf-8")
+    git("add", "app.py", cwd=repo)
+    git("add", "-N", "changelog.txt", cwd=repo)
+    git("commit", "-m", "change", cwd=repo, code=1)
+    git("add", "changelog.txt", cwd=repo)
+    git("commit", "-q", "-m", "change", cwd=repo)
 
 
 def test_a_repository_named_like_a_snapshot_is_still_the_callers(project, tmp_path):

@@ -36,7 +36,7 @@ _REPOSITORY_VARIABLES = frozenset({
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
     "GIT_IMPLICIT_WORK_TREE", "GIT_INTERNAL_SUPER_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE"})
-_READS_INDEX = frozenset({"diff", "ls-files", "checkout-index", "check-attr", "check-ignore"})
+_READS_INDEX = frozenset({"diff", "ls-files", "rev-parse", "check-attr", "check-ignore"})
 _FULL_CONTEXT = "--unified=2147483647"
 
 _TEST_DIR_MARKERS = ("/tests/", "/test/", "/__tests__/")
@@ -209,7 +209,7 @@ def _git(root: str, *args: str) -> str:
     return _git_with_input(root, None, *args)
 
 
-def _git_with_input(root: str, data: str | None, *args: str) -> str:
+def _git_with_input(root: str, data: str | None, *args: str, index: str | None = None) -> str:
     """Run git plumbing; raise on errors so an incomplete diff cannot pass."""
     phase = _active.get() or _Budget(_COLLECTION_SECONDS)
     cleanup = args[:2] == ("worktree", "remove")
@@ -226,7 +226,8 @@ def _git_with_input(root: str, data: str | None, *args: str) -> str:
             cp = _run_git(
                 ["git", "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", *args],
                 cwd=root, timeout=timeout, budget=phase, stdin=stdin,
-                env=_git_environment(str(root), next((arg for arg in args if not arg.startswith("-")), "")),
+                env={**_git_environment(str(root), next((arg for arg in args if not arg.startswith("-")), "")),
+                     **({"GIT_INDEX_FILE": index} if index else {})},
             )
             check_budget.remaining(float("inf"), cleanup=cleanup)
     except check_budget.BudgetExceeded:
