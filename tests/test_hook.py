@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from proofofwork import engine
 from proofofwork.interfaces import precommit
 from proofofwork.interfaces.cli import main
 
@@ -138,6 +139,29 @@ def test_a_changed_app_needs_a_changelog():
     git("commit", "-m", "change", cwd=repo, code=1)
     git("add", "changelog.txt", cwd=repo)
     git("commit", "-q", "-m", "change", cwd=repo)
+
+
+@pytest.mark.parametrize("mode", ["staged", "base"])
+def test_only_the_checked_directory_of_a_monorepo_is_tested(tmp_path, project, mode):
+    repo, git = project
+    service = repo / "service"
+    service.mkdir()
+    for name in ("app.py", "test_app.py", "pytest.ini"):
+        (service / name).write_bytes((repo / name).read_bytes())
+    (repo / "pytest.ini").write_text("[pytest]\npythonpath = .\ntestpaths = test_app.py\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "service")
+    (service / "app.py").write_text(APP.replace("sum(values)", "0"), encoding="utf-8")
+    git("add", "-A")
+    if mode == "staged":
+        assert main(["check", "--root", str(service), "--staged", "--coverage-policy", "test-only"]) == 1
+        (service / "app.py").write_text(APP + "\n\nLIMIT = 3\n", encoding="utf-8")
+        git("add", "-A")
+        assert main(["check", "--root", str(service), "--staged", "--coverage-policy", "test-only"]) == 0
+    else:
+        git("commit", "-q", "-m", "broken")
+        assert engine._measure_base(str(service), git("rev-parse", "HEAD").strip(), {"python"}).passed is False
+        assert engine._measure_base(str(service), git("rev-parse", "HEAD~1").strip(), {"python"}).passed is True
 
 
 def test_a_repository_named_like_a_snapshot_is_still_the_callers(project, tmp_path):

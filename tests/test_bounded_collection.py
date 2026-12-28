@@ -345,7 +345,9 @@ def test_staged_snapshot_from_nested_root(repo):
     git(project, "add", "module.py")
     (project / "module.py").write_bytes(b"unstaged")
     with engine._snapshot(str(project), "HEAD", set(), staged=True) as (snapshot, _):
-        assert (Path(snapshot) / "project/module.py").read_text() == "answer = 42\n"
+        # Tests run in the checked directory, with the rest of the repository around it.
+        assert (Path(snapshot) / "module.py").read_text() == "answer = 42\n"
+        assert (Path(snapshot).parent / "tracked.py").read_text() == "value = 1\n"
 
 
 @pytest.mark.parametrize("external", [True, False])

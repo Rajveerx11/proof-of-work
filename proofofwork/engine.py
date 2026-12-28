@@ -805,13 +805,14 @@ def _proposed_tree(root, directory):
 
 @contextmanager
 def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
-    """Share preparation limits across checkout, validation and installed packages."""
+    """Yield `root` inside a checkout of the whole repository, with one limit for all preparation."""
     from .core.gitdiff import _git
 
     with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
         snapshot = os.path.join(directory, "tree")
         created = False
-        own_trees.add(snapshot)
+        project = os.path.join(snapshot, _git(root, "rev-parse", "--show-prefix").removesuffix("\n"))
+        own_trees.update((snapshot, project))
         try:
             with git_budget(_PREPARATION_SECONDS) as budget:
                 tree = _proposed_tree(root, directory) if staged else ref
@@ -823,12 +824,14 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
                     # Tests that ask Git for the tracked files see those of the candidate.
                     _git(snapshot, "read-tree", tree)
                     _git(snapshot, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
-                _prepare_staged_dependencies(root, snapshot, languages, expected=expected,
+                if not os.path.isdir(project):
+                    raise _DependencyUnavailable("the checked directory is not in the commit; check --root and retry")
+                _prepare_staged_dependencies(root, snapshot, languages, project=project, expected=expected,
                                              budget=budget, base=not staged)
-                env = _staged_python_env(root, snapshot, directory) if "python" in languages else None
-            yield snapshot, env
+                env = _staged_python_env(root, project, directory) if "python" in languages else None
+            yield project, env
         finally:
-            own_trees.discard(snapshot)
+            own_trees.difference_update((snapshot, project))
             if created or os.path.isfile(os.path.join(snapshot, ".git")):
                 try:
                     _git(root, "worktree", "remove", "--force", snapshot)
@@ -922,10 +925,11 @@ def _check_short_files(root, paths):
                                          "check Git filters and free space and retry")
 
 
-def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str], *,
+def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str], *, project=None,
                                  expected=None, budget=None, base=False) -> None:
     """Check the actual checkout, then add only compatible installed dependencies."""
     budget = budget or _Budget(_PREPARATION_SECONDS)
+    project = project or snapshot
     tree = Path(snapshot).resolve()
     size = 0
     short = []
@@ -957,9 +961,9 @@ def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str], 
     if short:
         _check_short_files(snapshot if base else root, short)
     if base:
-        _check_base_dependencies(root, snapshot, languages, budget)
+        _check_base_dependencies(root, project, languages, budget)
     if languages.intersection({"js", "ts"}):
-        _copy_packages(root, snapshot, budget)
+        _copy_packages(root, project, budget)
         # Previously dangling links can now traverse newly installed package links.
         for path, info in links:
             budget.remaining()
