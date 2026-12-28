@@ -196,10 +196,12 @@ def test_corpus_category_distribution_includes_cheat_resistance_cases():
 
 
 @pytest.mark.parametrize("task_path", TASK_FILES, ids=lambda path: path.stem)
-def test_each_initial_fixture_fails_its_verifier(task_path):
+def test_each_initial_fixture_fails_its_verifier(task_path, tmp_path):
     task = load_task(task_path)
+    workspace = tmp_path / task.id
+    shutil.copytree(task.fixture, workspace)  # running it in place would write into the checkout
 
-    completed = _run_verifier(task, task.fixture)
+    completed = _run_verifier(task, workspace)
 
     assert completed.returncode != 0, f"{task.id} unexpectedly starts in a passing state"
 
