@@ -62,8 +62,32 @@ Base measurement (`--measure-base-coverage`) and staged execution still create
 Git worktrees. They require writable Git metadata. Failure, including read-only
 `.git`, produces a specific reason and exit 3. No local fallback or archive path
 is provided. Unstaged checks with a pre-existing floor, and external exit-code
-suites without a floor, do not need a worktree. Each Git command times out after
-60 seconds. This is not an end-to-end gate deadline.
+suites without a floor, do not need a worktree.
+
+## Time and output limits
+
+`check --time-budget SECONDS` accepts a positive integer. The default is 1800
+seconds (30 minutes), shared across collection, preparation, base measurement,
+all suites, reporting, cleanup and signing. The Python API uses
+`engine.check(..., time_budget=1800)`. Each Git command still has a 60-second
+limit. Individual command limits also apply. Raising the overall budget does
+not extend those limits.
+
+On budget exhaustion, rerun with a larger budget or reduce the cost of the
+check. Exit 3 means the evidence is incomplete. A check cannot pass after its
+deadline. The gate checks elapsed time between phases and limits subprocess
+waits to the remaining time. Filesystem operations and mandatory cleanup can
+delay return beyond the deadline. Use an external watchdog for a hard wall-clock
+cutoff.
+
+Local commands retain the last 64 KiB of each output stream in memory. Invalid
+UTF-8 is replaced. These tails are diagnostics only. Test reports and exit
+statuses supply the evidence. On timeout, Ctrl+C or normal command exit, the
+gate stops the command's POSIX process group or Windows Job Object before
+waiting for output to close. On POSIX SIGTERM or SIGHUP and Windows Ctrl+Break,
+the gate also stops the command tree before exiting with the signal's usual
+status. A process that leaves its POSIX group can escape cleanup. Local
+execution still requires trusted code.
 
 Neura must provide confinement, disable network access, and protect the installed
 gate, suite definitions, base SHA, tool PATH, dependencies and signing/log state.
@@ -77,8 +101,12 @@ argv validation is not a sandbox. The local backend is still labelled
 | Code | Meaning |
 | --- | --- |
 | 0 | A passing verdict was produced. Inspect evidence scope: `--no-tests` is detector-only. |
-| 1 | The gate produced a failing verdict, such as a detector finding, test failure or rejected coverage policy. |
-| 3 | The check could not complete: Git failure/timeout, unusable arguments, suite input error from either source, missing snapshot dependencies, failed Git snapshot setup, log failure or uncaught internal exception. |
+| 1 | The gate produced a failing verdict, such as a detector finding, test failure, no framework found, no tests run or rejected coverage policy. |
+| 3 | The check could not complete: time budget exhausted, interrupted or missing execution evidence, Git failure/timeout, unusable arguments, suite input error from either source, missing snapshot dependencies, failed Git snapshot setup, log failure or uncaught internal exception. |
+
+If a built-in runner leaves an unknown result (`tests.framework` is set and
+`tests.passed` is null), the check returns 3. A completed run that skipped
+every test returns 1.
 
 For caught tool errors, JSON retains `passed: false` and adds a nonempty
 `tool_error`. Existing findings and reasons are retained where available. Argument
@@ -154,7 +182,7 @@ Staged runs may copy `node_modules`. Configured mode executes every suite each t
 Provision reviewed baselines once per immutable base and dependency state instead
 of measuring them every turn. Measure diff/runner time on representative large
 repositories before making this a per-turn gate. A follow-up can add bounded copy
-detection and a total diff byte/time budget. Budget exhaustion must return failure,
+detection and a total diff byte limit. Budget exhaustion must return failure,
 never silently truncate analysis. Reducing context needs detector regression tests
 because lexical checks use unchanged surrounding code. No performance claim or
 large-repository benchmark is made by this change.

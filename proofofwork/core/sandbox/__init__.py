@@ -38,3 +38,25 @@ def get_sandbox(kind: str = "local", *, image: str | None = None) -> Sandbox:
         from .docker import DockerSandbox
         return DockerSandbox(image)
     raise ValueError(f"unknown sandbox {kind!r}; choose 'local' or 'docker'")
+
+
+class RequiredCommands:
+    """Prevent a cut-off probe, test or report becoming an ordinary runner result."""
+
+    name = "local"
+
+    def __init__(self):
+        self.sandbox = get_sandbox(self.name)
+
+    def run(self, *args, **kwargs) -> RunOutput:
+        from .. import budget
+
+        budget.checkpoint()
+        output = self.sandbox.run(*args, **kwargs)
+        budget.checkpoint()
+        if output.timed_out:
+            raise SandboxError("required command timed out; check slow tests and rerun: "
+                               + (output.stdout + output.stderr)[-2000:])
+        if type(output.code) is not int or output.code < 0:
+            raise SandboxError("required command interrupted; check the test environment and rerun")
+        return output

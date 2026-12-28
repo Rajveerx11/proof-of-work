@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
+from .core import budget
+from .core.sandbox import RequiredCommands, SandboxError
 from .types import Diff, Finding, MutationResult, Severity, TestResult, Verdict
 
 DEFAULT_DB = ".proofofwork/log.db"
@@ -88,6 +90,11 @@ def _execution_languages(diff: Diff) -> set[str]:
     return languages
 
 
+def _missing_test_evidence(tests: TestResult) -> bool:
+    """Only a selected runner can leave an unknown outcome. Zero tests is conclusive."""
+    return bool(tests.framework) and tests.passed is None
+
+
 def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
           run_tests: bool = True, run_mutation: bool = False, use_judge: bool = False,
           update_baseline: bool = False, db_path: str | None = None,
@@ -96,8 +103,27 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
           suite_base: str | None = None, coverage_policy: str = "required",
           integrity_policy: str = "strict", sandbox_kind: str = "local",
           sandbox_image: str | None = None, measure_base_coverage: bool = False,
-          include_untracked: bool = False, suites_file: str | None = None) -> Verdict:
+          include_untracked: bool = False, suites_file: str | None = None,
+          time_budget: int = budget.DEFAULT_SECONDS) -> Verdict:
     """Run the full gate against a changeset and return a fact-based Verdict."""
+    try:
+        with budget.limit(time_budget):
+            return _check(root, base_ref, staged, run_tests, run_mutation, use_judge,
+                          update_baseline, db_path, coverage_drop_threshold, extra_findings,
+                          suite_base, coverage_policy, integrity_policy, sandbox_kind,
+                          sandbox_image, measure_base_coverage, include_untracked, suites_file)
+    except (budget.BudgetExceeded, KeyboardInterrupt) as exc:
+        detail = str(exc) or "check interrupted; rerun to obtain complete evidence"
+        return Verdict(passed=False, reasons=[detail], tool_error=detail,
+                       coverage_policy=coverage_policy, integrity_policy=integrity_policy,
+                       execution_mode="trusted-local" if run_tests else "detector-only",
+                       coverage_status="not-verified" if run_tests else "not-run")
+
+
+def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_baseline,
+           db_path, coverage_drop_threshold, extra_findings, suite_base, coverage_policy,
+           integrity_policy, sandbox_kind, sandbox_image, measure_base_coverage,
+           include_untracked, suites_file):
     from .core.detector import ALL_CHECKS
     from .core.gitdiff import GitError, _git, collect_diff
 
@@ -140,6 +166,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
                        coverage_policy=coverage_policy, integrity_policy=integrity_policy,
                        execution_mode=execution_mode, coverage_status=coverage_status)
 
+    budget.checkpoint()
     execution_languages = _execution_languages(diff)
     findings: list[Finding] = list(extra_findings or ())
     tests = TestResult()
@@ -243,11 +270,12 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
             if not run_tests:
                 raise ValueError("all configured suites are required; --no-tests is unsupported")
             suites = reviewed_suites
-        except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - fail closed
+        except Exception as exc:  # noqa: BLE001 - fail closed
             if reviewed_suites is None or isinstance(exc, GitError):
                 tool_error = f"cannot load configured suites: {exc}"
             findings.append(Finding("suite-config-error", Severity.BLOCK, str(exc)))
 
+    budget.checkpoint()
     if measure_base_coverage and configured:
         execution_allowed = False
         findings.append(Finding("coverage-policy-invalid", Severity.BLOCK,
@@ -265,18 +293,22 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
             if (not measured_base.ran or measured_base.passed is not True
                     or not coverage_identity(measured_base)
                     or not all(valid_coverage(value) for value in values)):
+                if _missing_test_evidence(measured_base) or measured_base.passed is True:
+                    raise SandboxError("incomplete base evidence; check tests and coverage tools, "
+                                       "then rerun: " + measured_base.raw)
                 raise ValueError("frozen base requires passing suites with complete valid coverage: "
                                  + measured_base.raw)
             coverage_baseline = min(values)
             baseline_measurements = _coverage_measurements(measured_base)
             baseline_source = "measured:" + diff.base_commit
         except Exception as exc:  # noqa: BLE001 - an unmeasurable base never permits fallback
-            if isinstance(exc, (GitError, _DependencyUnavailable)):
+            if isinstance(exc, (GitError, _DependencyUnavailable, SandboxError, OSError)):
                 tool_error = str(exc)
             execution_allowed = False
             findings.append(Finding("coverage-base-unavailable", Severity.BLOCK, str(exc)))
 
     for check_fn in ALL_CHECKS:
+        budget.checkpoint()
         try:
             findings.extend(check_fn(diff, root))
         except Exception as e:  # noqa: BLE001 - a broken check must never crash the gate
@@ -292,17 +324,23 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
         findings.append(Finding(rule="check-error:learned", severity=Severity.BLOCK,
                                 message=str(e)))
 
+    budget.checkpoint()
     if configured and suites is not None and execution_allowed:
         try:
             tests = _run_configured_tests(root, suites, commit, staged=staged,
                                           candidate_commit=diff.candidate_commit)
+            for item in tests.suites:
+                if item["outcome"] not in ("passed", "failed"):
+                    tool_error = (f"required suite {item['id']} {item['outcome']}; "
+                                  "check prerequisites and timeout, then rerun")
+                    findings.append(Finding("suite-incomplete", Severity.BLOCK, tool_error))
+                    break
             findings.append(Finding(
                 "configured-evidence-scope", Severity.INFO,
                 "reviewed commands provide exit-code test-execution evidence only; "
                 "coverage and whole-candidate/launcher attestation are unsupported"))
-        except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - fail closed
-            if isinstance(exc, GitError):
-                tool_error = str(exc)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            tool_error = f"cannot run configured suites; check the environment and rerun: {exc}"
             findings.append(Finding("suite-config-error", Severity.BLOCK, str(exc)))
     if run_tests and not configured and execution_allowed:
         from .core.detector.coverage_delta import (
@@ -314,7 +352,6 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
             write_baseline,
         )
         from .core.runner import run_tests as _run
-        from .core.sandbox import get_sandbox
 
         try:
             coverage_args = {} if coverage_policy == "required" else {"collect_coverage": False}
@@ -323,16 +360,22 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
                     _prepare_staged_dependencies(root, snapshot, execution_languages)
                     python_env = (_staged_python_env(root, snapshot, directory)
                                   if "python" in execution_languages else None)
-                    tests = _run(get_sandbox("local"), snapshot, execution_languages,
+                    tests = _run(RequiredCommands(), snapshot, execution_languages,
                                  **({"python_env": python_env} if python_env else {}), **coverage_args)
             else:
-                tests = _run(get_sandbox("local"), root, execution_languages, **coverage_args)
+                tests = _run(RequiredCommands(), root, execution_languages, **coverage_args)
+            if _missing_test_evidence(tests):
+                tool_error = "missing test evidence; check test discovery and dependencies, then rerun"
+                findings.append(Finding("incomplete-evidence", Severity.BLOCK, tool_error))
             if coverage_policy == "required":
                 values = [tests.coverage]
                 if "+" in tests.framework:
                     values.append(tests.js_coverage)
                 complete = (tests.ran and tests.passed is True and coverage_identity(tests)
                             and all(valid_coverage(value) for value in values))
+                if tests.passed is True and not complete:
+                    tool_error = "incomplete coverage report; check coverage instrumentation and rerun"
+                    findings.append(Finding("incomplete-evidence", Severity.BLOCK, tool_error))
                 if (measured_base is not None
                         and coverage_identity(measured_base) != coverage_identity(tests)):
                     findings.append(Finding("coverage-incomparable", Severity.BLOCK,
@@ -369,7 +412,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
                     if not complete:
                         raise ValueError("--update-baseline requires passing tests with all coverage metrics")
         except Exception as exc:  # noqa: BLE001 - execution and baseline errors fail closed
-            if isinstance(exc, (GitError, _DependencyUnavailable)):
+            if isinstance(exc, (GitError, _DependencyUnavailable, SandboxError, OSError)):
                 tool_error = str(exc)
             findings.append(Finding("test-execution-error", Severity.BLOCK, str(exc)))
     if coverage_policy == "test-only":
@@ -377,7 +420,8 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
         tests = replace(tests, coverage=None, js_coverage=None)
 
     mutation = MutationResult()
-    if run_mutation:
+    if run_mutation and not tool_error:
+        budget.checkpoint()
         if not execution_allowed:
             findings.append(Finding("mutation-execution-suppressed", Severity.BLOCK,
                                     "mutation cannot run when execution policy suppresses candidate commands"))
@@ -395,7 +439,8 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
                     message=f"{mutation.survived} mutant(s) survived — tests may be gutted"))
 
     judge_meta = None
-    if use_judge:
+    if use_judge and not tool_error:
+        budget.checkpoint()
         from .judge import review
         judge_meta = review(diff)  # advisory ONLY — logged as metadata, never signed
 
@@ -409,6 +454,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
         reasons.append("advisory integrity policy: high-risk warnings not escalated; no human approval claimed")
     bootstrapped = None
     if passed and update_baseline:
+        budget.checkpoint()
         try:
             identity = coverage_identity(tests)
             write_baseline(root, bootstrap_coverage, staged=staged, identity=identity)
@@ -434,8 +480,11 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
 
     try:  # a passing signed verdict requires a durable log record
         from .log import build_envelope, record
+        budget.checkpoint()
         env = build_envelope(subject=_changeset_sha(diff), verdict=verdict)
+        budget.checkpoint()
         verdict.entry_hash = record(env, db_path)
+        budget.checkpoint()
     except Exception as e:  # noqa: BLE001 - never claim a signed pass without its log
         if bootstrapped is not None:
             # Do not keep a newly bootstrapped baseline after a failed gate log.
@@ -452,6 +501,10 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
         verdict.passed = False
         verdict.coverage_status = "not-verified" if run_tests else "not-run"
         verdict.entry_hash = ""
+        if isinstance(e, budget.BudgetExceeded):
+            verdict.tool_error = str(e)
+            verdict.reasons = [str(e)]
+            return verdict
         verdict.tool_error = verdict.tool_error or f"cannot record verdict: {e}"
         verdict.reasons.append(f"BLOCK log-unavailable: {e}")
 
@@ -472,7 +525,6 @@ def _measure_base(root: str, ref: str, languages: set[str]) -> TestResult:
     """Measure an immutable base with compatible trusted installed dependencies."""
     from .core.gitdiff import _git
     from .core.runner import run_tests
-    from .core.sandbox import get_sandbox
 
     if not ref:
         raise ValueError("base measurement requires an immutable Git commit")
@@ -483,7 +535,7 @@ def _measure_base(root: str, ref: str, languages: set[str]) -> TestResult:
             _check_base_dependencies(root, snapshot, languages)
             _prepare_staged_dependencies(root, snapshot, languages)
             env = (_staged_python_env(root, snapshot, directory) if "python" in languages else None)
-            return run_tests(get_sandbox("local"), snapshot, languages,
+            return run_tests(RequiredCommands(), snapshot, languages,
                              **({"python_env": env} if env else {}))
         finally:
             try:

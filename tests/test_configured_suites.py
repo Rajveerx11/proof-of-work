@@ -113,7 +113,11 @@ def test_nested_package_cwds_and_relative_prerequisites(
         code = main(["check", "--root", str(root), "--suite-base", base,
                      "--coverage-policy", "test-only", "--json"])
         verdict = json.loads(capsys.readouterr().out)
-        assert code == (1 if missing_package else 0)
+        assert code == (3 if missing_package else 0)
+        if missing_package:
+            assert missing_package in verdict["tool_error"] and "rerun" in verdict["tool_error"]
+        else:
+            assert verdict["tool_error"] == ""
         passed, result = verdict["passed"], verdict["tests"]
     else:
         verdict = check(root, suite_base=base)
@@ -206,8 +210,8 @@ def test_missing_requirements_fail_closed_and_retain_ids(node_repo, overrides, e
 
 def test_actual_node_timeout_fails_closed(node_repo):
     write_config(node_repo, [suite(argv=["node", "-e",
-                                       "console.log('waiting'); setTimeout(() => {}, 10000)"],
-                                  timeout=1), suite("second")])
+                                       "console.log('waiting'); setTimeout(() => {}, 30000)"],
+                                  timeout=5), suite("second")])  # Node can need seconds to start
     base = commit(node_repo)
     verdict = check(node_repo, suite_base=base)
     assert not verdict.passed
