@@ -49,13 +49,13 @@ test:
 js:
     uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider integration/test_js_coverage.py
 
-# Render the static HTML report from the checkout
+# Render the empty-history HTML report, away from any local evaluation history
 report:
     #!/usr/bin/env bash
     set -euo pipefail
     dir="$(mktemp -d)"
     trap 'rm -rf "$dir"' EXIT
-    uv run --frozen --no-sync proof-of-work eval report --format html --output "$dir/report.html"
+    uv run --frozen --no-sync proof-of-work eval report --format html --db "$dir/eval-runs.db" --output "$dir/report.html"
     test -s "$dir/report.html"
 
 # Build the distributions and test the installed wheel outside the checkout
@@ -89,12 +89,15 @@ guard-on:
       echo "A different pre-push hook exists at $hook. Combine them by hand, or delete it and rerun." >&2
       exit 1
     fi
+    trees="$(git worktree list --porcelain | sed -n 's/^worktree //p')"
     while read -r tree; do
-      if [ -d "$tree" ] && git -C "$tree" config core.hooksPath >/dev/null; then
-        echo "core.hooksPath is set in $tree, so git would ignore this hook. Unset it first." >&2
+      [ -d "$tree" ] || continue
+      used="$(git -C "$tree" rev-parse --path-format=absolute --git-path hooks/pre-push)"
+      if [ "$used" != "$hook" ]; then
+        echo "Git runs $used in $tree, not $hook. Check core.hooksPath there first." >&2
         exit 1
       fi
-    done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
+    done <<< "$trees"
     install -D -m 755 scripts/pre-push "$hook"
     echo "Push guard on: $hook"
 

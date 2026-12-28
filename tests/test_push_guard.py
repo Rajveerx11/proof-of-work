@@ -14,6 +14,7 @@ GUARD = Path(__file__).parents[1] / "scripts" / "pre-push"
 def push(tmp_path):
     """Return a function that pushes from a guarded clone and reports whether Git accepted it."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "ALLOW_MAIN_PUSH"}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     remote, repo = tmp_path / "remote.git", tmp_path / "repo"
 
     def git(*args, **extra):
