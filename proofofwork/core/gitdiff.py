@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 from ..types import Diff, DiffFile
+from . import budget
 
 _FULL_CONTEXT = "--unified=2147483647"
 
@@ -71,13 +72,16 @@ class GitError(RuntimeError):
 
 def _git(root: str, *args: str) -> str:
     """Run git plumbing; raise on errors so an incomplete diff cannot pass."""
+    timeout = budget.remaining(60, cleanup=args[:2] == ("worktree", "remove"))
     try:
         cp = subprocess.run(
             ["git", "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", *args],
-            cwd=root, capture_output=True, check=False, timeout=60,
+            cwd=root, capture_output=True, check=False, timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        raise GitError("git command exceeded 60 seconds") from exc
+        if timeout < 60:
+            raise budget.BudgetExceeded() from exc
+        raise GitError("git command exceeded 60 seconds; check repository size and rerun") from exc
     except (OSError, ValueError) as exc:
         raise GitError(f"git unavailable: {exc}") from exc
     if cp.returncode != 0:

@@ -10,12 +10,15 @@ import json
 import os
 from pathlib import Path
 
+from ..core.budget import DEFAULT_SECONDS
+
 
 def _cmd_check(args: argparse.Namespace) -> int:
     from .. import engine
 
     verdict = engine.check(
         root=args.root,
+        time_budget=args.time_budget,
         base_ref=args.base,
         suite_base=args.suite_base,
         suites_file=args.suites_file,
@@ -326,6 +329,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("check", help="run the gate on a changeset")
     c.add_argument("--root", default=".")
+    c.add_argument("--time-budget", type=int, default=DEFAULT_SECONDS, metavar="SECONDS",
+                   help="total check deadline in seconds (default: %(default)s)")
     c.add_argument("--base", default="HEAD")
     c.add_argument("--suite-base", default=None,
                    help="explicit reviewed ref for .proofofwork/suites.json (commit-pinned)")

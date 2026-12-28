@@ -9,6 +9,7 @@ import stat
 from pathlib import Path, PurePosixPath
 
 from ..types import TestResult
+from . import budget
 from .gitdiff import _git
 from .sandbox import Sandbox
 
@@ -149,6 +150,7 @@ def run_suites(sandbox: Sandbox, root: str, suites: list[dict], commit: str, *,
     for index, suite in enumerate(suites):
         outcome = {"id": suite["id"], "outcome": "unavailable", "exit_code": None, "raw": ""}
         try:
+            budget.checkpoint()
             cwd = contained(root, suite["cwd"])
             if not cwd.is_dir():
                 raise ValueError("suite cwd missing")
@@ -170,19 +172,23 @@ def run_suites(sandbox: Sandbox, root: str, suites: list[dict], commit: str, *,
                     or any(tool_path.is_relative_to(base.resolve()) for base in roots)):
                 raise ValueError("required native tool missing, batch wrapper, or candidate-controlled")
             output = sandbox.run([str(tool_path), *suite["argv"][1:]], cwd=str(cwd), env=env,
-                                 timeout=suite["timeout"])
+                                 timeout=budget.remaining(suite["timeout"]))
             result.executed_suites.append(suite["id"])
             known = type(output.code) is int
             outcome.update(exit_code=output.code if known else None,
                            outcome=("timeout" if output.timed_out else
                                     "unknown" if not known else
+                                    "interrupted" if output.code < 0 else
                                     "passed" if output.code == 0 else "failed"),
                            raw=(str(output.stdout) + str(output.stderr))[-2000:])
-        except KeyboardInterrupt:
-            outcome.update(outcome="interrupted", raw="suite execution interrupted")
+            budget.checkpoint()
+        except (KeyboardInterrupt, budget.BudgetExceeded) as exc:
+            reason = str(exc) or "run interrupted"
+            if outcome["outcome"] != "timeout":
+                outcome.update(outcome="interrupted", raw=reason)
             result.suites.append(outcome)
             result.suites.extend({"id": pending["id"], "outcome": "interrupted",
-                                  "exit_code": None, "raw": "not started: run interrupted"}
+                                  "exit_code": None, "raw": f"not started: {reason}"}
                                  for pending in suites[index + 1:])
             break
         except Exception as exc:  # noqa: BLE001 - retain all required suite outcomes, fail closed
@@ -190,6 +196,8 @@ def run_suites(sandbox: Sandbox, root: str, suites: list[dict], commit: str, *,
         result.suites.append(outcome)
     result.ran = bool(result.executed_suites)
     result.passed = bool(result.suites) and all(item["outcome"] == "passed" for item in result.suites)
+    if any(item["outcome"] not in ("passed", "failed") for item in result.suites):
+        result.passed = None
     result.raw = "\n".join(f"{item['id']}: {item['outcome']} {item['raw']}"
                            for item in result.suites)
     return result

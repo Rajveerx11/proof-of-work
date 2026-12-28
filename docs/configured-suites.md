@@ -107,10 +107,12 @@ records (`id`, `outcome`, `exit_code`, output tail `raw`). Executed IDs identify
 whose sandbox call returned; interrupted/failed launches may have no confirmed executed
 ID. Outcomes include `passed`, `failed`, `unavailable`, `timeout`, `interrupted`, and
 `unknown`. Missing prerequisites/tools, malformed config, exceptions, timeout,
-interruption, unknown status, or any nonzero required exit blocks. Other required
-suites are still attempted after a suite failure, except interruption cancels further
-launches and records the remaining IDs as interrupted/not started. `--no-tests` cannot
-pass configured mode.
+interruption, unknown status, or any nonzero required exit blocks. A completed
+test failure returns 1. Missing or interrupted command evidence returns 3.
+Other required suites are still attempted after a failure or individual timeout.
+Ctrl+C or exhaustion of the [overall time budget](agent-integration.md#time-and-output-limits)
+cancels further launches and records pending IDs as interrupted. `--no-tests`
+cannot pass configured mode.
 
 There is **no configured coverage parser or baseline bootstrap**. A trusted baseline
 at the suite base, the existing diff/staged policy base, or the applicable local

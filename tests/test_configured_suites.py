@@ -113,7 +113,11 @@ def test_nested_package_cwds_and_relative_prerequisites(
         code = main(["check", "--root", str(root), "--suite-base", base,
                      "--coverage-policy", "test-only", "--json"])
         verdict = json.loads(capsys.readouterr().out)
-        assert code == (1 if missing_package else 0)
+        assert code == (3 if missing_package else 0)
+        if missing_package:
+            assert missing_package in verdict["tool_error"] and "rerun" in verdict["tool_error"]
+        else:
+            assert verdict["tool_error"] == ""
         passed, result = verdict["passed"], verdict["tests"]
     else:
         verdict = check(root, suite_base=base)

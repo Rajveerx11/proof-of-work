@@ -12,6 +12,9 @@ the installed Git commit as well as the package version.
 
 - A public benchmark of 48 cheating and 32 honest changes, with a scorer that credits only the
   intended reason. CI fails when any case gets worse. See [benchmark](benchmark/README.md).
+- `check --time-budget SECONDS` sets a shared deadline from collection through
+  cleanup and signing. The default is 1800 seconds. Budget exhaustion and
+  incomplete execution evidence return 3. Completed test failures still return 1.
 - `check --include-untracked` reads non-ignored new files without changing Git
   metadata. It cannot combine with `--staged`.
 - `check --suites-file PATH` loads operator-owned suite definitions with the same
@@ -30,6 +33,9 @@ the installed Git commit as well as the package version.
 
 ### Changed
 
+- Local commands retain the last 64 KiB per stream and replace invalid UTF-8.
+  The gate stops background children on exit, timeout and Ctrl+C using POSIX
+  process groups or Windows Job Objects.
 - `check` attributes changes from the unique merge base with `HEAD` while keeping
   `--base` as the policy commit. JSON and signed evidence record both commits and
   candidate `HEAD`. Unproven ancestry and differing edits to the same path on

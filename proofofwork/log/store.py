@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from ..core import budget
 from .envelope import canonical
 
 _ZERO = "0" * 64
@@ -26,9 +27,8 @@ _ZERO = "0" * 64
 
 def _connect(db_path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=budget.remaining(5))
     conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS entries("
         "id INTEGER PRIMARY KEY, ts TEXT, prev_hash TEXT, entry_hash TEXT, "
@@ -99,6 +99,7 @@ def record(envelope: dict, db_path: str) -> str:
     try:
         key = _load_or_create_key(db_path)
         # busy_timeout + IMMEDIATE guards the read-then-write against a concurrent writer.
+        conn.execute(f"PRAGMA busy_timeout={int(1000 * budget.remaining(5))}")
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT entry_hash FROM entries ORDER BY id DESC LIMIT 1"
@@ -118,6 +119,7 @@ def record(envelope: dict, db_path: str) -> str:
                 head_sig,
             ),
         )
+        budget.checkpoint()
         conn.commit()
         return entry_hash
     finally:
