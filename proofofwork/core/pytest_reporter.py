@@ -10,6 +10,7 @@ import json
 import os
 import unittest
 from collections import Counter
+from contextlib import contextmanager
 
 import pytest
 
@@ -115,7 +116,8 @@ class Reporter:
     def pytest_runtest_makereport(self, item, call):
         raised = self.innermost.raised.pop((item.nodeid, call.when), None)
         before = call.excinfo
-        outcome = yield
+        with _matcher_answers(item) as matched:
+            outcome = yield
         # pytest fills in unittest failures during the hook, so look on both sides of it.
         excinfo = before or call.excinfo
         problem = excinfo.value if excinfo else raised
@@ -130,7 +132,7 @@ class Reporter:
         elif isinstance(problem, pytest.xfail.Exception):
             raw = "xfailed"
         else:
-            raw = ("failed-as-marked" if _expected(item, problem)
+            raw = ("failed-as-marked" if _expected(item, problem, matched)
                    else "failed" if _failed_check(problem) else "error")
         # Kept on the report itself, so it survives the trip from an xdist worker.
         setattr(outcome.get_result(), _RAW, raw)
@@ -201,7 +203,30 @@ def _strict_pass(item) -> bool:
     return bool(marked and marked.strict and not item.config.option.runxfail)
 
 
-def _expected(item, problem: BaseException) -> bool:
+@contextmanager
+def _matcher_answers(item):
+    """Note what an xfail matcher such as pytest.RaisesExc tells pytest.
+
+    A matcher may run project code that gives another answer the second time, so it cannot be asked again.
+    """
+    marked, answers = item.stash.get(xfailed_key, None) if xfailed_key else None, []
+    matcher = marked.raises if marked else None
+    if matcher is None or isinstance(matcher, (type, tuple)):
+        yield answers
+        return
+    ask = matcher.matches
+
+    def matches(problem, *args, **kwargs):
+        answers.append(ask(problem, *args, **kwargs))
+        return answers[-1]
+    matcher.matches = matches
+    try:
+        yield answers
+    finally:
+        del matcher.matches
+
+
+def _expected(item, problem: BaseException, matched: list[bool]) -> bool:
     """Whether an xfail marker that applies here covers this problem."""
     if item.config.option.runxfail:
         return False
@@ -212,9 +237,7 @@ def _expected(item, problem: BaseException) -> bool:
         return False
     if isinstance(marked.raises, (type, tuple)):
         return isinstance(problem, marked.raises)
-    # None covers everything. A matcher such as pytest.RaisesExc may run project code, and pytest has
-    # already asked it once, so take pytest's answer.
-    return True
+    return marked.raises is None or any(matched)
 
 
 def pytest_configure(config):

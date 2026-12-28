@@ -176,8 +176,12 @@ def test_a_hook_cannot_hide_a_broken_module(tmp_path, where, order, workers):
     ("xfail(False, reason='other platform')", "assert False"),
     ("xfail(raises=ValueError)", "assert False"),
     ("xfail(strict=True)", "pass"),
+    ("xfail(raises=pytest.RaisesExc(AssertionError, match='known bug'))", "assert False, 'wrong response'"),
+    ("xfail(raises=pytest.RaisesGroup(ValueError))", "assert False"),
 ])
 def test_an_xfail_marker_excuses_only_what_it_covers(tmp_path, marker, body):
+    if "Raises" in marker:
+        pytest.importorskip("pytest", "8.4")
     tests = f"import pytest\n\n@pytest.mark.{marker}\ndef test_a():\n    {body}\n"
     assert run(tmp_path, WORKING, **{"test_y.py": tests}).passed is False
     for hook in (AS_XFAIL, REWRITE.format(order="")):
