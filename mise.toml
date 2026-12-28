@@ -1,0 +1,5 @@
+# Tools for local checks. CI uses Node 24. uv manages Python.
+[tools]
+node = "24.24.0"
+just = "1.59.0"
+gitleaks = "8.30.1"

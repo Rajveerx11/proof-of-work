@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Push guard: stops direct pushes to main, so changes arrive through a pull request.
+# Installed for every worktree by `just guard-on`. Owner override: ALLOW_MAIN_PUSH=1 git push
+set -euo pipefail
+
+# Each line is "<local ref> <local sha> <remote ref> <remote sha>". The local ref can contain spaces,
+# so take the remote ref from the right.
+while read -r line; do
+  rest="${line% *}"
+  if [[ "${rest##* }" == refs/heads/main && "${ALLOW_MAIN_PUSH:-}" != 1 ]]; then
+    echo "Blocked: push a branch and open a pull request instead of pushing to main." >&2
+    echo "Agents: do not bypass this. Only the owner may override it." >&2
+    exit 1
+  fi
+done
