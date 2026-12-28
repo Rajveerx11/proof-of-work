@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from proofofwork import engine
+from proofofwork.core.gitdiff import _git
 from proofofwork.interfaces import precommit
 from proofofwork.interfaces.cli import main
 
@@ -164,6 +165,52 @@ def test_only_the_checked_directory_of_a_monorepo_is_tested(tmp_path, project, m
         assert engine._measure_base(str(service), git("rev-parse", "HEAD~1").strip(), {"python"}).passed is True
 
 
+def test_a_linked_directory_is_not_a_root(tmp_path, project):
+    repo, git = project
+    (repo / "service").mkdir()
+    (repo / "service/app.py").write_text(APP, encoding="utf-8")
+    (repo / "active").symlink_to("service", target_is_directory=True)
+    git("add", "-A")
+    git("commit", "-q", "-m", "service")
+    with pytest.raises(ValueError, match="use the real directory"):
+        engine._project_directory(str(repo / "active"))
+    (tmp_path / "indirect").symlink_to(repo / "active", target_is_directory=True)
+    with pytest.raises(ValueError, match="use the real directory"):
+        engine._project_directory(str(tmp_path / "indirect"))
+    # A link from outside the repository always leads to the same place.
+    (tmp_path / ".git").mkdir()  # an unrelated repository around it
+    (tmp_path / "shortcut").symlink_to(repo / "service", target_is_directory=True)
+    assert engine._project_directory(str(tmp_path / "shortcut")) == "service/"
+    if os.name != "nt":  # there, `name/..` never looks at the link
+        assert engine._project_directory(os.path.join(tmp_path, "shortcut", "..")) == ""
+        with pytest.raises(ValueError, match="use the real directory"):
+            engine._project_directory(os.path.join(tmp_path, "indirect", "..", "service"))
+    assert engine._project_directory(str(repo)) == ""
+
+
+def test_a_link_that_is_only_staged_is_not_a_root(project):
+    repo, git = project
+    (repo / "alt").mkdir()
+    (repo / "alt/app.py").write_text(APP, encoding="utf-8")
+    (repo / "service").symlink_to("alt", target_is_directory=True)
+    git("add", "-A")
+    (repo / "service").unlink()
+    (repo / "service").mkdir()
+    with (pytest.raises(ValueError, match="service is a link in the commit"),
+          engine._snapshot(str(repo / "service"), "HEAD", set(), staged=True)):
+        pass
+
+
+def test_snapshots_have_the_path_that_git_reports(project, tmp_path, monkeypatch):
+    repo, _ = project
+    (tmp_path / "real").mkdir()
+    (tmp_path / "temporary").symlink_to("real", target_is_directory=True)
+    monkeypatch.setattr(engine.tempfile, "tempdir", str(tmp_path / "temporary"))
+    with engine._snapshot(str(repo), "HEAD", set(), staged=True) as (snapshot, _):
+        top = _git(snapshot, "rev-parse", "--show-toplevel").strip()
+        assert os.path.normpath(top) == os.path.normpath(snapshot)
+
+
 def test_a_repository_named_like_a_snapshot_is_still_the_callers(project, tmp_path):
     repo, git = project
     moved = repo.rename(tmp_path / "proofofwork-snapshot-mine")
@@ -220,3 +267,24 @@ def test_install_twice_keeps_every_earlier_hook(project):
         precommit.install(str(repo))
     assert (hooks / "pre-commit").read_text(encoding="utf-8") == precommit.HOOK_BODY
     assert sorted(p.read_text(encoding="utf-8") for p in hooks.glob("pre-commit.bak*")) == ["first", "second"]
+
+
+def test_a_failed_install_keeps_the_working_hook(project, monkeypatch):
+    repo, _ = project
+    hook = repo / ".git/hooks/pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\n# mine\n", encoding="utf-8")
+
+    def full(path, target):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(Path, "replace", full)
+    with pytest.raises(OSError, match="no space"):
+        precommit.install(str(repo))
+    monkeypatch.undo()
+    assert "mine" in hook.read_text(encoding="utf-8")
+    assert not [name for name in os.listdir(hook.parent) if name.startswith("pre-commit.") and name != "pre-commit.sample"]
+    monkeypatch.setattr(Path, "read_bytes", lambda path: (_ for _ in ()).throw(PermissionError()))
+    precommit.install(str(repo))
+    assert hook.read_text(encoding="utf-8") == precommit.HOOK_BODY
+    assert "mine" in hook.with_name("pre-commit.bak").read_text(encoding="utf-8")

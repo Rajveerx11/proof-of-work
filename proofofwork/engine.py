@@ -792,6 +792,37 @@ def _snapshot_paths(root, ref, budget):
     return paths
 
 
+def _links(path):
+    """Every link on the way to `path`, each one inside a real directory."""
+    # Windows drops `name/..` before it follows links. Other systems follow the link first.
+    path = Path(os.path.abspath(path)) if os.name == "nt" else Path(path).absolute()
+    folder, parts = Path(path.anchor), list(path.parts[1:])
+    while parts:
+        part = parts.pop(0)
+        step = folder.parent if part == ".." else folder / part
+        if step.is_symlink():
+            yield step
+            target = os.readlink(step)
+            if os.name == "nt":  # it can add a prefix that makes the same path look like another one
+                target = target.replace("\\\\?\\UNC\\", "\\\\").removeprefix("\\\\?\\")
+            parts[:0] = Path(target).parts
+        else:
+            folder = step
+
+
+def _project_directory(root):
+    """The checked directory below the repository top, which must name the same one in every commit."""
+    from .core.gitdiff import _git
+
+    top = Path(_git(root, "rev-parse", "--show-toplevel").removesuffix("\n")).resolve()
+    prefix = _git(root, "rev-parse", "--show-prefix").removesuffix("\n")  # fails when links lead nowhere
+    for link in _links(root):
+        if link.parent.resolve().is_relative_to(top):
+            raise _DependencyUnavailable(f"{link} is a link, which another commit can point elsewhere; "
+                                         "use the real directory for --root")
+    return prefix
+
+
 def _proposed_tree(root, directory):
     """What Git would commit. It leaves out files that are only marked with `git add --intent-to-add`."""
     from .core.gitdiff import _git, _git_with_input
@@ -809,9 +840,10 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
     from .core.gitdiff import _git
 
     with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
+        directory = os.path.realpath(directory)  # Git reports real paths, and on macOS this one is a link
         snapshot = os.path.join(directory, "tree")
         created = False
-        project = os.path.join(snapshot, _git(root, "rev-parse", "--show-prefix").removesuffix("\n"))
+        project = os.path.join(snapshot, _project_directory(root))
         own_trees.update((snapshot, project))
         try:
             with git_budget(_PREPARATION_SECONDS) as budget:
@@ -826,6 +858,9 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
                     _git(snapshot, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
                 if not os.path.isdir(project):
                     raise _DependencyUnavailable("the checked directory is not in the commit; check --root and retry")
+                if link := next(_links(project), None):
+                    raise _DependencyUnavailable(f"{os.path.relpath(link, snapshot)} is a link in the commit; "
+                                                 "use the real directory for --root")
                 _prepare_staged_dependencies(root, snapshot, languages, project=project, expected=expected,
                                              budget=budget, base=not staged)
                 env = _staged_python_env(root, project, directory) if "python" in languages else None
