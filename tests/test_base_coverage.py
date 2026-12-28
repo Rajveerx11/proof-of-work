@@ -8,6 +8,7 @@ import pytest
 from proofofwork import engine
 from proofofwork.core import gitdiff, runner
 from proofofwork.core.detector.coverage_delta import baseline_exists, read_baseline_metadata
+from proofofwork.core.suites import check_coverage_policy
 from proofofwork.interfaces.cli import main
 from proofofwork.log.envelope import build_envelope
 from proofofwork.types import TestResult
@@ -481,3 +482,50 @@ def test_absent_baseline_is_still_recognized(tmp_path):
     base = repo(tmp_path)
     assert baseline_exists(str(tmp_path), base_ref=base) is False
     assert read_baseline_metadata(str(tmp_path), base_ref=base) is None
+
+
+def _commit_baseline_entry(root, mode, path='.proofofwork/baseline.json'):
+    """Commit an index entry directly, so a symlink needs no operating system support."""
+    source = root.parent / 'floor.json'
+    source.write_text(json.dumps(payload(0)))
+    blob = git(root, 'hash-object', '-w', str(source)).strip()
+    git(root, 'update-index', '--add', '--cacheinfo', f'{mode},{blob},{path}')
+    git(root, 'commit', '-qm', 'unusual baseline')
+    (root / 'app.py').write_text('value = 3\n')
+    git(root, 'add', 'app.py')
+    return git(root, 'rev-parse', 'HEAD').strip()
+
+
+@pytest.mark.parametrize('mode, path', [
+    ('120000', '.proofofwork/baseline.json'),
+    ('100644', '.proofofwork/baseline.json/floor.json'),
+], ids=['symlink', 'directory'])
+@pytest.mark.parametrize('extra', [[], ['--staged'], ['--coverage-policy', 'test-only']])
+def test_baseline_must_be_a_regular_committed_file(tmp_path, capsys, mode, path, extra):
+    root = tmp_path / 'project'
+    root.mkdir()
+    repo(root)
+    base = _commit_baseline_entry(root, mode, path)
+    code = main(['check', '--root', str(root), '--base', base, '--json', *extra])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3 and not verdict['passed'], verdict['reasons']
+    assert 'not a regular file' in verdict['tool_error']
+    assert not verdict['tests']['ran']
+
+
+@pytest.mark.parametrize('scenario', ['suite-base', 'staged-head'])
+def test_configured_suites_find_the_baseline_from_a_nested_root(tmp_path, scenario):
+    reviewed = repo(tmp_path, payload(100)).strip()
+    nested = tmp_path / 'service'
+    nested.mkdir()
+    if scenario == 'suite-base':
+        git(tmp_path, 'rm', '-q', '--cached', '.proofofwork/baseline.json')
+        git(tmp_path, 'commit', '-qm', 'without baseline')
+        other = git(tmp_path, 'rev-parse', 'HEAD').strip()
+        options = {'commit': reviewed, 'base_ref': other, 'staged': False}
+    else:
+        empty = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'  # Git's built-in empty tree
+        other = git(tmp_path, 'commit-tree', empty, '-m', 'empty').strip()
+        options = {'commit': other, 'base_ref': other, 'staged': True}
+    with pytest.raises(ValueError, match='trusted coverage baseline exists'):
+        check_coverage_policy(str(nested), update_baseline=False, **options)

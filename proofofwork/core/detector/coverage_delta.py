@@ -26,11 +26,14 @@ def _committed(root: str, ref: str) -> bool:
     """Whether a commit lists a baseline. Raises GitError when Git cannot say.
 
     A listing stays distinguishable from a failure. An object lookup does not: it fails the
-    same way for an absent path, a damaged object and a timeout.
+    same way for an absent path, a damaged object and a timeout. A symlink or directory also
+    raises: its content is not a reviewed floor.
     """
-    from ..gitdiff import _git
-    return bool(_git(root, "ls-tree", "-z", "--full-tree", ref, "--",
-                     ".proofofwork/baseline.json"))
+    from ..gitdiff import GitError, _git
+    entry = _git(root, "ls-tree", "-z", "--full-tree", ref, "--", ".proofofwork/baseline.json")
+    if entry and not entry.startswith(("100644 blob ", "100755 blob ")):
+        raise GitError("committed coverage baseline is not a regular file")
+    return bool(entry)
 
 
 def baseline_exists(root: str, *, staged: bool = False,

@@ -121,7 +121,7 @@ def _parse_suites(content: str) -> list[dict]:
 def check_coverage_policy(root: str, commit: str, *, base_ref: str, staged: bool,
                           update_baseline: bool) -> None:
     """Do not let a second suite base bypass the existing trusted coverage policy."""
-    from .detector.coverage_delta import baseline_path
+    from .detector.coverage_delta import baseline_exists, baseline_path
 
     if update_baseline:
         raise ValueError("configured exit-code suites do not support --update-baseline")
@@ -132,7 +132,7 @@ def check_coverage_policy(root: str, commit: str, *, base_ref: str, staged: bool
     if staged:
         refs.add(_git(root, "rev-parse", "--verify", "HEAD^{commit}").strip())
     for ref in refs:
-        if _git(root, "ls-tree", ref, "--", ".proofofwork/baseline.json").strip():
+        if baseline_exists(root, base_ref=ref):
             raise ValueError("trusted coverage baseline exists; configured coverage is unsupported")
     if (staged or base_ref == "HEAD") and os.path.lexists(baseline_path(root, staged=staged)):
         raise ValueError("coverage baseline exists; configured coverage is unsupported")

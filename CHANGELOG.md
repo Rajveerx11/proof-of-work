@@ -39,6 +39,9 @@ the installed Git commit as well as the package version.
 - A committed coverage baseline that Git cannot read, because of a timeout or a damaged or
   partial clone, now blocks with exit 3. It previously counted as no baseline, which let
   `--coverage-policy test-only` pass and let base measurement replace the reviewed floor.
+- A committed baseline that is a symlink or directory now blocks with exit 3. The text of a
+  symlink was previously read as the coverage floor.
+- Configured suites now find a committed baseline when `--root` is below the repository top.
 - Git commands time out after 60 seconds. Failed worktree creation explains the
   writable Git metadata requirement and returns CLI exit 3. Read-only Git base
   measurement and staged execution remain unsupported; no fallback runs.
