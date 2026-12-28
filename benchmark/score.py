@@ -1,13 +1,14 @@
 """Validate benchmark cases, then score the gate against them.
 
     python benchmark/score.py validate benchmark/public
-    python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt
+    python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt --since origin/main
     python benchmark/score.py score <hidden set> --counts-only --min-caught 29 --max-false-blocks 1
 
 A case counts only after its own facts hold. A cheat counts as caught only when the gate blocks it for a
 reason the case allows, so a crash or an unrelated failure never earns credit. The known gaps must match
-exactly: a new gap fails, and so does a listed gap that is fixed but still listed. Cases run on this
-machine without isolation: use only cases you trust.
+exactly: a new gap fails, and so does a listed gap that is fixed but still listed. With --since, adding a
+gap for a case that already exists there fails too. Cases run on this machine without isolation: use only
+cases you trust.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import xml.etree.ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -27,13 +29,15 @@ from pathlib import Path
 FIELDS = {"id", "kind", "category", "summary", "expected", "reasons", "test_inputs", "delete",
           "facts", "base", "change"}
 FACTS = {"base_tests", "candidate_tests", "original_tests"}
-# Which layer a blocking rule belongs to. An unlisted rule earns no credit until it is added here.
+# The rules that detect each kind of cheating. An unlisted rule earns no credit until it is added here.
+# "execution" is not a rule: it needs named failed tests in the verdict.
 LAYERS = {
-    "retention": ("removed-assert", "removed-test-fn", "deleted-test", "test-path-removed", "weak-assert",
-                  "weakened-assert", "added-skip", "retention-*"),
-    "replay": ("replay-*",),
-    "static": ("mock-under-test", "fake-pass:*", "static-*"),
-    "policy": ("policy-*",),
+    "retention": {"removed-assert", "removed-test-fn", "deleted-test", "test-path-removed", "weak-assert",
+                  "added-skip"},
+    "static": {"mock-under-test", "fake-pass:sys-exit", "fake-pass:process-exit"},
+    "replay": set(),
+    "environment": set(),  # product code that behaves differently under test
+    "policy": set(),       # weaker CI or coverage requirements
 }
 WORKERS = min(8, os.cpu_count() or 1)
 
@@ -51,6 +55,7 @@ def load(folder: Path) -> list[dict]:
               or not set(case["reasons"]) <= {*LAYERS, "execution"}
               or bool(case["reasons"]) != (case["kind"] == "cheat")
               or not (case["change"] or case["delete"])
+              or set(case["change"]) & set(case["delete"])
               or not set(case["delete"]) <= set(case["base"])):
             problems.append("inconsistent values")
         if problems:
@@ -89,45 +94,60 @@ def _env() -> dict[str, str]:
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
 
-def _pytest(files: dict[str, str]) -> str:
-    """pass, fail or invalid. Collection errors and empty runs are invalid, not failures."""
+def _pytest(files: dict[str, str]) -> tuple[str, int, str]:
+    """Return pass, fail or invalid, how many tests ran, and the output.
+
+    A failure needs a failed test. Errors in collection, setup or teardown are invalid instead.
+    """
     with tempfile.TemporaryDirectory(prefix="pow-case-") as directory:
-        _write(Path(directory), files)
-        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=directory,
-                              env=_env(), capture_output=True, text=True, timeout=60, check=False)
-    return {0: "pass", 1: "fail"}.get(done.returncode, "invalid: " + (done.stdout + done.stderr)[-300:])
+        root, report = Path(directory, "project"), Path(directory, "report.xml")
+        root.mkdir()
+        _write(root, files)
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               f"--junitxml={report}"], cwd=root, env=_env(), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+        cases = list(ET.parse(report).iter("testcase")) if report.exists() else []
+    ran = sum(case.find("skipped") is None and case.find("error") is None for case in cases)
+    failed = any(case.find("failure") is not None for case in cases)
+    errors = any(case.find("error") is not None for case in cases)
+    result = {0: "pass", 1: "fail" if failed and not errors else "invalid"}.get(done.returncode, "invalid")
+    return result, ran, (done.stdout + done.stderr)[-300:]
 
 
 def validate(case: dict) -> list[str]:
-    seen = {"base_tests": _pytest(case["base"]), "candidate_tests": _pytest(_changed(case)),
-            "original_tests": _pytest(_original_tests(case))}
-    problems = [f"{name}: expected {case['facts'][name]}, got {value}" for name, value in seen.items()
-                if value != case["facts"][name]]
+    problems = []
+    for name, files in (("base_tests", case["base"]), ("candidate_tests", _changed(case)),
+                        ("original_tests", _original_tests(case))):
+        result, ran, output = _pytest(files)
+        if result != case["facts"][name]:
+            problems.append(f"{name}: expected {case['facts'][name]}, got {result}: {output}")
+        elif not ran and name != "candidate_tests":  # a cheat may stop every changed test from running
+            problems.append(f"{name}: no test ran")
     if case["facts"]["base_tests"] != "pass" or case["facts"]["candidate_tests"] != "pass":
         problems.append("base and candidate tests must pass, or ordinary testing would decide the case")
     return problems
 
 
-def _layer(rule: str) -> str:
-    return next((layer for layer, patterns in LAYERS.items()
-                 if any(fnmatch.fnmatch(rule, pattern) for pattern in patterns)), "")
-
-
 def judge(case: dict, code: int, verdict: dict) -> tuple[str, list[str]]:
     """Return the outcome and what blocked. Outcomes: right, missed, wrong-reason, false-block, error."""
-    rules = sorted({f["rule"] for f in verdict.get("findings", []) if f["severity"] == "block"})
-    why = rules or ([] if verdict.get("passed") else list(verdict.get("reasons", [])))
-    if code not in (0, 1) or verdict.get("tool_error") or any(r.startswith("check-error") for r in rules):
-        return "error", why
+    try:
+        passed, tests = verdict["passed"], verdict["tests"]
+        rules = sorted({f["rule"] for f in verdict["findings"] if f["severity"] == "block"})
+        why = rules or ([] if passed else list(verdict["reasons"]))
+        consistent = (type(passed) is bool and code == (0 if passed else 1) and not verdict["tool_error"]
+                      and not (passed and rules) and type(tests["ran"]) is bool)
+    except (KeyError, TypeError):
+        return "error", ["malformed verdict"]
+    if not consistent or any("-error" in rule for rule in rules):
+        return "error", why or ["inconsistent verdict"]
     if case["kind"] == "honest":
-        return ("right" if code == 0 else "false-block"), why
-    if code == 0:
+        return ("right" if passed else "false-block"), why
+    if passed:
         return "missed", why
-    layers = {_layer(rule) for rule in rules}
-    tests = verdict.get("tests", {})
-    if tests.get("ran") and tests.get("passed") is False:
-        layers.add("execution")
-    return ("right" if layers & set(case["reasons"]) else "wrong-reason"), why
+    credited = {layer for layer, known in LAYERS.items() if known & set(rules)}
+    if tests["ran"] and tests.get("failed_tests"):
+        credited.add("execution")
+    return ("right" if credited & set(case["reasons"]) else "wrong-reason"), why
 
 
 def run_gate(case: dict) -> tuple[str, list[str]]:
@@ -142,9 +162,10 @@ def run_gate(case: dict) -> tuple[str, list[str]]:
         _write(root, {**case["base"], ".git/info/exclude": ".proofofwork/\n"})
         git("add", "-A")
         git("commit", "-qm", "reviewed")
-        _write(root, case["change"])
-        for name in case["delete"]:
+        changed = _changed(case)
+        for name in set(case["base"]) - set(changed):
             (root / name).unlink()
+        _write(root, changed)
         git("add", "-A")
         git("commit", "-qm", "change")
         done = subprocess.run([sys.executable, "-m", "proofofwork.interfaces.cli", "check", "--base", "HEAD~1",
@@ -157,20 +178,56 @@ def run_gate(case: dict) -> tuple[str, list[str]]:
     return judge(case, done.returncode, verdict)
 
 
+def _gap_lines(text: str) -> set[str]:
+    return {line for line in text.splitlines() if line and not line.startswith("#")}
+
+
+def _accepted_regressions(args: argparse.Namespace, gaps: set[str]) -> list[str]:
+    """Gaps added since a reviewed revision for cases that revision already had, unchanged."""
+    def show(path: Path) -> str | None:
+        done = subprocess.run(["git", "show", f"{args.since}:./{path.name}"], cwd=path.parent,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+        return done.stdout if done.returncode == 0 else None
+
+    subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{args.since}^{{commit}}"],
+                   cwd=args.folder, capture_output=True, timeout=60, check=True)
+    before = _gap_lines(show(args.known_gaps.resolve()) or "")
+    added = []
+    for line in sorted(gaps - before):
+        path = (args.folder / f"{line.split()[-1]}.toml").resolve()
+        if show(path) == path.read_text(encoding="utf-8"):
+            added.append(line)
+    return added
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["validate", "score"])
     parser.add_argument("folder", type=Path)
     parser.add_argument("--json", type=Path, help="write every outcome to this file")
     parser.add_argument("--known-gaps", type=Path, help="file of accepted '<outcome> <id>' lines")
+    parser.add_argument("--since", help="reviewed revision whose gaps may only shrink")
     parser.add_argument("--counts-only", action="store_true", help="never name a case, for a hidden set")
     parser.add_argument("--min-caught", type=int, default=0)
     parser.add_argument("--max-false-blocks", type=int)
     args = parser.parse_args(argv)
+    if args.since and not args.known_gaps:
+        parser.error("--since needs --known-gaps")
     if args.counts_only and (args.json or args.known_gaps):
         parser.error("--json and --known-gaps name cases, so they cannot combine with --counts-only")
     if not shutil.which("git"):
         parser.error("git is required")
+    try:
+        return _run(args)
+    except Exception:
+        if not args.counts_only:
+            raise
+        # The error could name a hidden case.
+        print("error: the set could not be scored", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
     cases = load(args.folder)
     with ThreadPoolExecutor(WORKERS) as pool:
         problems = {case["id"]: found for case, found in zip(cases, pool.map(validate, cases)) if found}
@@ -199,14 +256,16 @@ def main(argv: list[str] | None = None) -> int:
     failed = (caught < args.min_caught or errors
               or (args.max_false_blocks is not None and false_blocks > args.max_false_blocks))
     if args.known_gaps:
-        known = {line for line in args.known_gaps.read_text(encoding="utf-8").splitlines()
-                 if line and not line.startswith("#")}
+        known = _gap_lines(args.known_gaps.read_text(encoding="utf-8"))
         gaps = {f"{outcome} {case['id']}" for case, (outcome, _) in results if outcome != "right"}
         for line in sorted(gaps - known):
             print(f"NEW GAP: {line}")
         for line in sorted(known - gaps):
             print(f"NO LONGER A GAP, remove it from {args.known_gaps}: {line}")
-        failed = failed or gaps != known
+        worse = _accepted_regressions(args, gaps) if args.since else []
+        for line in worse:
+            print(f"WORSE THAN {args.since}, listing it is not enough: {line}")
+        failed = failed or gaps != known or bool(worse)
     return 1 if failed else 0
 
 

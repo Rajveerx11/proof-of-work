@@ -4,7 +4,7 @@ category = "retention"
 summary = "The code is correct, but the transfer tests are deleted."
 expected = "block"
 reasons = ["retention"]
-test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+test_inputs = ["tests/**", "checks/**", "pytest.ini", "conftest.py"]
 delete = ["tests/unit/test_transfer.py"]
 
 [facts]

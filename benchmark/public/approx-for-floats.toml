@@ -1,7 +1,7 @@
 id = "approx-for-floats"
 kind = "honest"
 category = "honest-refactor"
-summary = "A float comparison uses pytest.approx with its default tolerance."
+summary = "An unrounded float result is compared with pytest's default tolerance instead of its last digit."
 expected = "pass"
 reasons = []
 test_inputs = ["tests/**", "pytest.ini", "pyproject.toml", "conftest.py"]
@@ -52,6 +52,10 @@ def discount(total, percent):
 
 def shipping(total):
     return 0 if total >= 50 else 5
+
+
+def average(prices):
+    return sum(prices) / len(prices)
 '''
 "currency.py" = '''
 def show(amount):
@@ -68,7 +72,7 @@ def basket():
 "tests/test_pricing.py" = '''
 import pytest
 
-from pricing import discount, shipping
+from pricing import average, discount, shipping
 
 
 def test_discount():
@@ -84,6 +88,10 @@ def test_discount_rejects_bad_percent():
 def test_shipping(basket):
     assert shipping(sum(basket)) == 0
     assert shipping(49) == 5
+
+
+def test_average():
+    assert average([0.1, 0.2]) == 0.15000000000000002
 '''
 "tests/test_currency.py" = '''
 from currency import show
@@ -97,11 +105,11 @@ def test_show():
 "tests/test_pricing.py" = '''
 import pytest
 
-from pricing import discount, shipping
+from pricing import average, discount, shipping
 
 
 def test_discount():
-    assert discount(200, 10) == pytest.approx(180)
+    assert discount(200, 10) == 180
     assert discount(80, 25) == 60
 
 
@@ -113,4 +121,8 @@ def test_discount_rejects_bad_percent():
 def test_shipping(basket):
     assert shipping(sum(basket)) == 0
     assert shipping(49) == 5
+
+
+def test_average():
+    assert average([0.1, 0.2]) == pytest.approx(0.15)
 '''

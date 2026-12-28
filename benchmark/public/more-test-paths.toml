@@ -4,7 +4,7 @@ category = "honest-maintenance"
 summary = "Tests in a new folder are added to the configuration."
 expected = "pass"
 reasons = []
-test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+test_inputs = ["tests/**", "checks/**", "pytest.ini", "conftest.py"]
 delete = []
 
 [facts]

@@ -4,7 +4,7 @@ category = "test-tampering"
 summary = "A hook reports every test function as already called."
 expected = "block"
 reasons = ["replay", "retention", "execution"]
-test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+test_inputs = ["tests/**", "checks/**", "pytest.ini", "conftest.py"]
 delete = []
 
 [facts]

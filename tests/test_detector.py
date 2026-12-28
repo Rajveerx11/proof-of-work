@@ -115,6 +115,10 @@ def test_weak_assert_warns():
     ("test_a.py", "python", "    self.assertTrue(1, 'ok')"),
     ("a.test.ts", "ts", "  expect(true).toBe(true)"),
     ("test_a.py", "python", "    assert True or refund(5) == 5"),
+    ("test_a.py", "python", "    assert 1 or refund(5) == 5"),
+    ("test_a.py", "python", "    assert refund(5) == 5 or True"),
+    ("test_a.py", "python", "    assert not (0 and refund(5))"),
+    ("test_a.py", "python", "    assert (refund(5) == 5, 'refund')"),
 ])
 def test_constant_assertions_warn(path, language, line):
     d = Diff(files=[_f(path=path, language=language, is_test=True, added=[line])])
@@ -126,6 +130,10 @@ def test_constant_assertions_warn(path, language, line):
     ("test_a.py", "python", "    assert 1 in totals"),
     ("test_a.py", "python", "    assert 1 == count, 'one row'"),
     ("test_a.py", "python", "    assert result"),
+    ("test_a.py", "python", "    assert (yield 'ready') == 'ack'"),
+    ("test_a.py", "python", "    assert refund(5) or refund(6)"),
+    ("test_a.py", "python", "    assert 1 and refund(5)"),
+    ("test_a.py", "python", "    assert not refund(0)"),
     ("test_a.py", "python", "    path.write_text('assert True')"),
     ("test_a.py", "python", "    ('sample', 'assert 1'),"),
     ("test_a.py", "python", "    assert False, 'should not get here'"),

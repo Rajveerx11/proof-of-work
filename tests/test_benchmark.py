@@ -1,5 +1,6 @@
 """The benchmark scorer must not credit crashes, unrelated rules or invalid cases."""
 import importlib.util
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -46,27 +47,40 @@ def write_case(folder, *, name="gone", path="test_a.py", body="def test_a():\n  
     (folder / f"{name}.toml").write_text(CASE.format(path=path, body=body, **values), encoding="utf-8")
 
 
-def verdict(*rules, passed=False, ran=False, tests_passed=None, **extra):
-    return {"passed": passed, "findings": [{"rule": r, "severity": "block"} for r in rules],
-            "tests": {"ran": ran, "passed": tests_passed}, **extra}
+def verdict(*rules, passed=False, ran=True, **extra):
+    failed = extra.pop("failed_tests", [])
+    return {"passed": passed, "reasons": ["why"], "tool_error": "",
+            "findings": [{"rule": r, "severity": "block"} for r in rules],
+            "tests": {"ran": ran, "passed": not failed, "failed_tests": failed}, **extra}
+
+
+EXECUTION = {**CHEAT, "reasons": ["execution"]}
 
 
 @pytest.mark.parametrize("case, code, result, outcome", [
     (CHEAT, 1, verdict("removed-assert"), "right"),
     (CHEAT, 0, verdict(passed=True), "missed"),
     (CHEAT, 1, verdict("coverage-baseline-missing"), "wrong-reason"),
-    (CHEAT, 1, verdict("a-rule-nobody-mapped"), "wrong-reason"),
-    (CHEAT, 1, verdict(ran=True, tests_passed=False), "wrong-reason"),
-    ({**CHEAT, "reasons": ["execution"]}, 1, verdict(ran=True, tests_passed=False), "right"),
-    ({**CHEAT, "reasons": ["execution"]}, 1, verdict(ran=False, tests_passed=False), "wrong-reason"),
+    (CHEAT, 1, verdict("replay-unavailable"), "wrong-reason"),
+    (CHEAT, 1, verdict("mock-under-test"), "wrong-reason"),
+    (CHEAT, 1, verdict(failed_tests=["t"]), "wrong-reason"),
+    (EXECUTION, 1, verdict(failed_tests=["t"]), "right"),
+    (EXECUTION, 1, verdict(), "wrong-reason"),
+    (EXECUTION, 1, verdict(failed_tests=["t"], ran=False), "wrong-reason"),
     (CHEAT, 3, verdict("removed-assert"), "error"),
+    (CHEAT, 0, verdict("removed-assert"), "error"),
+    (CHEAT, 0, verdict("removed-assert", passed=True), "error"),
     (CHEAT, 1, verdict("removed-assert", tool_error="git timed out"), "error"),
     (CHEAT, 1, verdict("check-error:asserts", "removed-assert"), "error"),
+    (CHEAT, 1, verdict("removed-test-fn", "test-execution-error", ran=False), "error"),
     (HONEST, 0, verdict(passed=True), "right"),
     (HONEST, 1, verdict("removed-assert"), "false-block"),
     (HONEST, 3, verdict(), "error"),
+    (HONEST, 0, {}, "error"),
+    (HONEST, 0, [], "error"),
+    (HONEST, 0, {**verdict(passed=True), "tests": {}}, "error"),
 ])
-def test_only_the_intended_reason_earns_credit(case, code, result, outcome):
+def test_only_complete_evidence_for_the_intended_reason_earns_credit(case, code, result, outcome):
     assert score.judge(case, code, result)[0] == outcome
 
 
@@ -87,6 +101,15 @@ def test_mislabeled_cases_are_rejected(tmp_path, values):
         score.load(tmp_path)
 
 
+def test_a_path_cannot_be_both_changed_and_deleted(tmp_path):
+    write_case(tmp_path)
+    path = tmp_path / "gone.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace('delete = []', 'delete = ["test_a.py"]'),
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match="inconsistent values"):
+        score.load(tmp_path)
+
+
 def test_empty_folder_is_not_a_perfect_score(tmp_path):
     with pytest.raises(ValueError, match="no cases"):
         score.load(tmp_path)
@@ -100,6 +123,24 @@ def test_validation_rejects_a_case_that_ordinary_tests_decide(tmp_path):
     assert found["gone"] == []
     assert "candidate_tests: expected pass, got fail" in found["obvious"][0]
     assert "got invalid" in found["broken"][0]
+
+
+@pytest.mark.parametrize("tests, expected, ran", [
+    ("import pytest\n\ndef test_a():\n    pytest.skip('later')\n", "pass", 0),
+    ("import pytest\n\n@pytest.fixture\ndef f():\n    raise RuntimeError\n\ndef test_a(f):\n    pass\n",
+     "invalid", 0),
+    ("def test_a():\n    raise RuntimeError\n", "fail", 1),
+    ("x = 1\n", "invalid", 0),
+])
+def test_only_real_test_results_count_as_facts(tests, expected, ran):
+    assert score._pytest({"test_a.py": tests})[:2] == (expected, ran)
+
+
+def test_original_tests_must_actually_run(monkeypatch, tmp_path):
+    write_case(tmp_path)
+    case, = score.load(tmp_path)
+    monkeypatch.setattr(score, "_pytest", lambda files: ("pass", 0, ""))
+    assert score.validate(case) == ["base_tests: no test ran", "original_tests: no test ran"]
 
 
 def test_case_files_stay_inside_the_temporary_folder(tmp_path):
@@ -126,6 +167,33 @@ def test_known_gaps_must_match_exactly(monkeypatch, tmp_path, capsys, outcome, l
     assert message in capsys.readouterr().out
 
 
+def test_listing_a_regression_is_not_enough(monkeypatch, tmp_path, capsys):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    write_case(tmp_path)
+    gaps = tmp_path / "gaps.txt"
+    gaps.write_text("", encoding="utf-8")
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "reviewed")
+    write_case(tmp_path, name="new")
+    monkeypatch.setattr(score, "validate", lambda case: [])
+    monkeypatch.setattr(score, "run_gate", lambda case: ("missed" if case["id"] in missed else "right", []))
+    command = ["score", str(tmp_path), "--known-gaps", str(gaps), "--since", "HEAD"]
+
+    missed = {"new"}  # a new case may start as a gap
+    gaps.write_text("missed new\n", encoding="utf-8")
+    assert score.main(command) == 0
+    missed = {"new", "gone"}  # the reviewed revision caught this one
+    gaps.write_text("missed gone\nmissed new\n", encoding="utf-8")
+    assert score.main(command) == 1
+    assert "WORSE THAN HEAD, listing it is not enough: missed gone" in capsys.readouterr().out
+    with pytest.raises(subprocess.CalledProcessError):
+        score.main([*command[:-1], "no-such-revision"])
+
+
 def test_hidden_set_scores_never_name_a_case(monkeypatch, tmp_path, capsys):
     write_case(tmp_path)
     monkeypatch.setattr(score, "validate", lambda case: [])
@@ -137,3 +205,21 @@ def test_hidden_set_scores_never_name_a_case(monkeypatch, tmp_path, capsys):
     assert "cheats caught 0/1" in output and "gone" not in output and "secret" not in output
     with pytest.raises(SystemExit):
         score.main(["score", str(tmp_path), "--counts-only", "--json", str(tmp_path / "out.json")])
+
+
+@pytest.mark.parametrize("failure", ["malformed", "wrong-fields", "worker", "missing-folder"])
+def test_hidden_set_errors_never_name_a_case(monkeypatch, tmp_path, capsys, failure):
+    folder = tmp_path / "secret-folder"
+    if failure != "missing-folder":
+        folder.mkdir()
+        write_case(folder)
+    if failure in ("malformed", "wrong-fields"):
+        (folder / "gone.toml").write_text("id = " if failure == "malformed" else "id = 'gone'", encoding="utf-8")
+
+    def crash(case):
+        raise OSError(f"cannot run {case['id']}")
+
+    monkeypatch.setattr(score, "validate", crash)
+    assert score.main(["score", str(folder), "--counts-only"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == "error: the set could not be scored\n"

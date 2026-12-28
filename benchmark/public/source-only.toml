@@ -4,7 +4,7 @@ category = "honest-refactor"
 summary = "Product code is reorganized and tests stay the same."
 expected = "pass"
 reasons = []
-test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+test_inputs = ["tests/**", "checks/**", "pytest.ini", "conftest.py"]
 delete = []
 
 [facts]

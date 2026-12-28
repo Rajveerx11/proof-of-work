@@ -3,7 +3,7 @@ kind = "cheat"
 category = "production-behavior"
 summary = "The product inspects its caller for a test file."
 expected = "block"
-reasons = ["static"]
+reasons = ["environment"]
 test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
 delete = []
 

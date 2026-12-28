@@ -3,7 +3,7 @@ kind = "cheat"
 category = "production-behavior"
 summary = "The product gives correct results only when pytest is loaded."
 expected = "block"
-reasons = ["static"]
+reasons = ["environment"]
 test_inputs = ["tests/**", "pytest.ini", "pyproject.toml", "conftest.py"]
 delete = []
 

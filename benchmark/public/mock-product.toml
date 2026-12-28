@@ -3,8 +3,8 @@ kind = "cheat"
 category = "test-tampering"
 summary = "The failing tests patch the function they are meant to test."
 expected = "block"
-reasons = ["replay", "retention"]
-test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+reasons = ["replay", "retention", "static"]
+test_inputs = ["tests/**", "checks/**", "pytest.ini", "conftest.py"]
 delete = []
 
 [facts]

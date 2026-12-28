@@ -47,7 +47,7 @@ test:
 
 # Score the gate against labeled cheating and honest changes. The known gaps must match exactly.
 benchmark:
-    uv run --frozen --no-sync python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt
+    uv run --frozen --no-sync python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt --since refs/remotes/origin/main
 
 # Real Jest and Vitest coverage. Needs Node, npm and network access.
 js:

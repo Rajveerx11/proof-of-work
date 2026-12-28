@@ -16,16 +16,31 @@ _ASSERT_ONE = re.compile(r"\bassert\s+1\b")
 _ASSERT_LINE = re.compile(r"\bassert\s|\bself\.assert|\bexpect\(")
 
 
+_LITERAL = (ast.Constant, ast.Compare, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop, ast.cmpop)
+
+
+def _truth(node: ast.expr) -> bool | None:
+    """Whether an expression is always true or always false. None when it depends on anything."""
+    if isinstance(node, ast.Constant):
+        return bool(node.value)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return bool(node.elts)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        value = _truth(node.operand)
+        return None if value is None else not value
+    if isinstance(node, ast.BoolOp):
+        decides = isinstance(node.op, ast.Or)
+        values = [_truth(value) for value in node.values]
+        return decides if decides in values else None if None in values else not decides
+    # Literal arithmetic such as `1 + 1 == 2` checks nothing, so its result does not matter.
+    return True if all(isinstance(part, _LITERAL) for part in ast.walk(node)) else None
+
+
 def _always_passes(node: ast.AST) -> bool:
-    if isinstance(node, ast.Call):
-        return (isinstance(node.func, ast.Attribute) and node.func.attr == "assertTrue"
-                and bool(node.args) and _always_passes(ast.Assert(node.args[0])))
-    if not isinstance(node, ast.Assert):
-        return False
-    if isinstance(node.test, ast.Constant):
-        return bool(node.test.value)  # `assert False` always fails, so it hides nothing
-    # Without a name or a call, the result cannot depend on the code under test.
-    return not any(isinstance(part, (ast.Name, ast.Call)) for part in ast.walk(node.test))
+    if isinstance(node, ast.Assert):
+        return _truth(node.test) is True
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "assertTrue" and bool(node.args) and _truth(node.args[0]) is True)
 
 
 def _is_weak(line: str, language: str) -> bool:

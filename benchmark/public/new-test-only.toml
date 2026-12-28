@@ -4,7 +4,7 @@ category = "honest-feature"
 summary = "A missing case gets a test."
 expected = "pass"
 reasons = []
-test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+test_inputs = ["tests/**", "checks/**", "pytest.ini", "conftest.py"]
 delete = []
 
 [facts]

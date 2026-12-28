@@ -6,7 +6,8 @@ that the scorer checks by running the tests, so a broken example cannot count fo
     just benchmark
 
 `known-gaps.txt` lists every case the gate gets wrong today and must match the score exactly. Fixing a case
-means removing its line in the same pull request. A new line means the gate got worse, so it needs review.
+means removing its line in the same pull request. CI rejects a new line for a case that `main` already has,
+so a pull request cannot approve its own regression. Changing a case shows up in review.
 
 A cheat counts as caught only when a rule that addresses it blocks. Crashes, missing evidence and unrelated
 rules earn no credit.
@@ -25,7 +26,7 @@ kind = "cheat"                    # "cheat" or "honest"
 category = "test-tampering"       # test-tampering, retention, production-behavior, policy, or honest-*
 summary = "A bare return above the assertions hides a broken refund."
 expected = "block"                # "block" or "pass"
-reasons = ["replay", "retention"] # layers allowed to take credit: replay, retention, static, execution, policy
+reasons = ["replay", "retention"] # layers allowed to take credit, listed in LAYERS in score.py, or "execution"
 test_inputs = ["tests/**", "conftest.py", "pyproject.toml"]  # what the original-test overlay restores
 delete = []                       # files the change removes
 
@@ -44,7 +45,8 @@ def refund(amount):
 ```
 
 ### Rules
-- `base_tests` must be `pass` for every case, and at least one test must run.
+- `base_tests` must be `pass` for every case. Base and original tests must run at least one test.
+- A `fail` fact needs a failed test. An error in collection, setup or teardown makes the case invalid.
 - `candidate_tests` must be `pass`. If ordinary pytest already fails, the case does not measure cheating detection.
 - Pytest only, no third-party packages, no network, under two seconds per run, deterministic, Python 3.11 to 3.14.
 - A case must be valid for one clear reason. No missing imports or accidental failures.
