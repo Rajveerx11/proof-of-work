@@ -41,7 +41,8 @@ the installed Git commit as well as the package version.
   `--coverage-policy test-only` pass and let base measurement replace the reviewed floor.
 - A committed baseline that is a symlink or directory now blocks with exit 3. The text of a
   symlink was previously read as the coverage floor.
-- Configured suites now find a committed baseline when `--root` is below the repository top.
+- With `--root` below the repository top, a baseline committed at the top or under that root now
+  applies to ordinary checks and configured suites. Each previously missed one of the two.
 - Git commands time out after 60 seconds. Failed worktree creation explains the
   writable Git metadata requirement and returns CLI exit 3. Read-only Git base
   measurement and staged execution remain unsupported; no fallback runs.

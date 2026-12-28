@@ -22,24 +22,30 @@ def baseline_path(root: str, *, staged: bool = False) -> str:
     return os.path.join(root, _BASELINE)
 
 
-def _committed(root: str, ref: str) -> bool:
-    """Whether a commit lists a baseline. Raises GitError when Git cannot say.
+def _committed(root: str, ref: str) -> str:
+    """Name the baseline object in a commit, or return "" when the commit has none.
 
-    A listing stays distinguishable from a failure. An object lookup does not: it fails the
-    same way for an absent path, a damaged object and a timeout. A symlink or directory also
-    raises: its content is not a reviewed floor.
+    Raises GitError when Git cannot say. A listing stays distinguishable from a failure. An
+    object lookup does not: it fails the same way for an absent path, a damaged object and a
+    timeout. A symlink or directory also raises: its content is not a reviewed floor.
+
+    The baseline at the repository top applies first, then one committed under `root`.
     """
     from ..gitdiff import GitError, _git
-    entry = _git(root, "ls-tree", "-z", "--full-tree", ref, "--", ".proofofwork/baseline.json")
-    if entry and not entry.startswith(("100644 blob ", "100755 blob ")):
-        raise GitError("committed coverage baseline is not a regular file")
-    return bool(entry)
+    path = ".proofofwork/baseline.json"
+    for options, name in ((["--full-tree"], path), ([], "./" + path)):
+        entry = _git(root, "ls-tree", "-z", *options, ref, "--", path)
+        if entry and not entry.startswith(("100644 blob ", "100755 blob ")):
+            raise GitError("committed coverage baseline is not a regular file")
+        if entry:
+            return f"{ref}:{name}"
+    return ""
 
 
 def baseline_exists(root: str, *, staged: bool = False,
                     base_ref: str | None = None) -> bool:
     if base_ref is not None:
-        return _committed(root, base_ref)
+        return bool(_committed(root, base_ref))
     if staged and _committed(root, "HEAD"):
         return True
     return os.path.lexists(baseline_path(root, staged=staged))
@@ -62,8 +68,8 @@ def read_baseline_metadata(root: str, *, staged: bool = False,
     ref = base_ref if base_ref is not None else "HEAD" if staged and not local_only else None
     content = None
     if ref is not None:
-        if _committed(root, ref):
-            content = _git(root, "show", f"{ref}:.proofofwork/baseline.json")
+        if name := _committed(root, ref):
+            content = _git(root, "show", name)
         elif base_ref is not None:
             return None
     try:

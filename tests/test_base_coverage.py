@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -524,8 +525,40 @@ def test_configured_suites_find_the_baseline_from_a_nested_root(tmp_path, scenar
         other = git(tmp_path, 'rev-parse', 'HEAD').strip()
         options = {'commit': reviewed, 'base_ref': other, 'staged': False}
     else:
-        empty = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'  # Git's built-in empty tree
+        empty = subprocess.run(['git', 'mktree'], cwd=tmp_path, input='', check=True,
+                               capture_output=True, text=True).stdout.strip()
         other = git(tmp_path, 'commit-tree', empty, '-m', 'empty').strip()
         options = {'commit': other, 'base_ref': other, 'staged': True}
     with pytest.raises(ValueError, match='trusted coverage baseline exists'):
         check_coverage_policy(str(nested), update_baseline=False, **options)
+
+
+def _nested_floor(root, coverage):
+    """A baseline committed only under service/, where `--root service` would write it."""
+    repo(root)
+    put(root / 'service/.proofofwork/baseline.json', payload(coverage))
+    git(root, 'add', '-f', 'service/.proofofwork/baseline.json')
+    git(root, 'commit', '-qm', 'nested baseline')
+    return git(root, 'rev-parse', 'HEAD')
+
+
+@pytest.mark.parametrize('staged', [False, True])
+def test_configured_suites_respect_a_baseline_committed_under_the_root(tmp_path, staged):
+    base = _nested_floor(tmp_path, 100)
+    (tmp_path / 'service/.proofofwork/baseline.json').unlink()
+    with pytest.raises(ValueError, match='trusted coverage baseline exists'):
+        check_coverage_policy(str(tmp_path / 'service'), base, base_ref=base, staged=staged,
+                              update_baseline=False)
+
+
+def test_committed_floor_is_read_from_the_root_or_the_repository_top(tmp_path):
+    base = _nested_floor(tmp_path, 100)
+    nested = str(tmp_path / 'service')
+    assert baseline_exists(nested, base_ref=base)
+    assert read_baseline_metadata(nested, base_ref=base)['coverage'] == 100
+    assert not baseline_exists(str(tmp_path), base_ref=base)
+    put(tmp_path / '.proofofwork/baseline.json', payload(80))
+    git(tmp_path, 'add', '-f', '.proofofwork/baseline.json')
+    git(tmp_path, 'commit', '-qm', 'top baseline')
+    both = git(tmp_path, 'rev-parse', 'HEAD')
+    assert read_baseline_metadata(nested, base_ref=both)['coverage'] == 80
