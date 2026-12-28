@@ -47,13 +47,17 @@ def contained(root: str, value: str) -> Path:
     return path
 
 
-def configured_mode(root: str, *, staged: bool, changed_paths: list[str]) -> bool:
+def configured_mode(root: str, *, staged: bool, changed_paths: list[str],
+                    policy_commit: str = "", candidate_commit: str = "HEAD") -> bool:
     """Configuration presence opts in, but never supplies the trusted commands."""
     if CONFIG in changed_paths or (not staged and os.path.lexists(Path(root) / CONFIG)):
         return True
+    # A config introduced upstream may be absent from both the fork and the branch.
+    if policy_commit and _git(root, "ls-tree", "--full-tree", policy_commit, "--", CONFIG).strip():
+        return True
     if staged:
         return bool(_git(root, "ls-files", "--stage", "--", CONFIG).strip()
-                    or _git(root, "ls-tree", "HEAD", "--", CONFIG).strip())
+                    or _git(root, "ls-tree", "--full-tree", candidate_commit, "--", CONFIG).strip())
     return False
 
 
@@ -70,7 +74,7 @@ def load_suites(root: str, reference: str) -> tuple[str, list[dict]]:
     # Resolve exactly once, then read only objects addressed by that immutable commit.
     commit = _git(root, "rev-parse", "--verify", "--end-of-options",
                   f"{reference}^{{commit}}").strip()
-    entry = _git(root, "ls-tree", commit, "--", CONFIG).strip()
+    entry = _git(root, "ls-tree", "--full-tree", commit, "--", CONFIG).strip()
     if not entry.startswith(("100644 blob ", "100755 blob ")):
         raise ValueError("trusted suite configuration missing or not a regular file")
     return commit, _parse_suites(_git(root, "show", f"{commit}:{CONFIG}"))
@@ -119,7 +123,7 @@ def _parse_suites(content: str) -> list[dict]:
 
 
 def check_coverage_policy(root: str, commit: str, *, base_ref: str, staged: bool,
-                          update_baseline: bool) -> None:
+                          update_baseline: bool, candidate_commit: str = "HEAD") -> None:
     """Do not let a second suite base bypass the existing trusted coverage policy."""
     from .detector.coverage_delta import baseline_exists, baseline_path
 
@@ -130,7 +134,7 @@ def check_coverage_policy(root: str, commit: str, *, base_ref: str, staged: bool
     if commit:
         refs.add(commit)
     if staged:
-        refs.add(_git(root, "rev-parse", "--verify", "HEAD^{commit}").strip())
+        refs.add(candidate_commit)
     for ref in refs:
         if baseline_exists(root, base_ref=ref):
             raise ValueError("trusted coverage baseline exists; configured coverage is unsupported")

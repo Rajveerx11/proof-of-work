@@ -46,7 +46,10 @@ class DiffFile:
 class Diff:
     files: list[DiffFile] = field(default_factory=list)
     base_ref: str = "HEAD"
-    base_commit: str = ""               # immutable collector-resolved comparison commit
+    base_commit: str = ""               # immutable policy commit (--base)
+    comparison_commit: str = ""         # unique merge base used for detector input
+    candidate_commit: str = ""          # HEAD before any local edits are included
+    diverged_paths: list[str] = field(default_factory=list)
 
     def languages(self) -> set[str]:
         return {f.language for f in self.files if f.language}
@@ -103,8 +106,10 @@ class Verdict:
 
     coverage_baseline_source: str = ""  # measured:<immutable commit> or trusted baseline source
     coverage_baseline_measurements: dict[str, float] = field(default_factory=dict)
-    base_commit: str = ""              # resolved diff base; empty if collection failed
+    base_commit: str = ""              # resolved policy base; empty if collection failed
     tool_error: str = ""               # incomplete gate evidence; CLI exit 3
+    comparison_commit: str = ""
+    candidate_commit: str = ""
 
     def as_dict(self) -> dict:
         from . import __version__
@@ -113,6 +118,9 @@ class Verdict:
             "schema_version": 1,
             "tool_version": __version__,
             "base_commit": self.base_commit,
+            "policy_commit": self.base_commit,
+            "comparison_commit": self.comparison_commit,
+            "candidate_commit": self.candidate_commit,
             "tool_error": self.tool_error,
             "passed": self.passed,
             "reasons": self.reasons,

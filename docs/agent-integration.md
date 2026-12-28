@@ -10,6 +10,27 @@ working-tree `.proofofwork/baseline.json`. An explicit SHA reads the baseline fr
 that commit, even when the candidate lowers, raises or deletes its copy. Freeze
 the reviewed SHA outside candidate control before invoking the gate.
 
+The collector pins the policy commit (`--base`) and candidate commit (`HEAD`).
+Detectors compare the working tree or staged index against their unique merge
+base. A test added only on the policy branch is outside this diff. Deleting a
+test present at the fork still blocks. Baselines, base coverage measurement and
+suite configuration discovery stay tied to the policy commit. When `--suite-base`
+names the same ref as `--base`, both use the same pinned commit.
+
+Shallow checkouts work when the policy and candidate commits are identical or
+one is a visible ancestor of the other. This covers ordinary `HEAD` checks,
+the staged hook and a PR merge checkout with its base parent at `fetch-depth: 2`.
+For diverged tips, a shallow boundary could hide another merge base even when
+one fork is visible. The CLI returns 3 in that case and never fetches history.
+The composite Action tries to unshallow only when the base is missing or neither
+ancestor path is visible. Use `fetch-depth: 0` to supply full history up front.
+
+Missing refs, unrelated commits and multiple merge bases also return 3.
+The same applies when both sides changed a path differently, even on separate
+lines. Merge or rebase onto the reviewed commit and rerun. Identical
+tracked results need no reconciliation. A branch pass does not establish
+compatibility with later upstream changes. Check the proposed merge before merging.
+
 `--include-untracked` includes files returned by `git ls-files --others
 --exclude-standard -z`. It is opt-in. Ignored files remain excluded. New files
 receive the same language/test classification and detector passes as tracked files.
@@ -77,7 +98,10 @@ names and types are unchanged. `schema_version` versions this JSON contract.
 | --- | --- | --- |
 | `schema_version` | integer | `1` |
 | `tool_version` | string | Installed `proof-of-work-agent` version. `0.0.0+unknown` for an uninstalled source tree. |
-| `base_commit` | string | Full resolved commit object ID used by the collector. Empty if collection did not complete. |
+| `base_commit` | string | Full resolved `--base` commit ID, retained for compatibility. |
+| `policy_commit` | string | Alias of `base_commit`, the reviewed policy source. |
+| `comparison_commit` | string | Unique merge base of the policy and candidate commits used for the diff. |
+| `candidate_commit` | string | Captured `HEAD`. Local working-tree, staged and untracked edits are outside this commit ID. |
 | `tool_error` | string | Empty for a completed verdict. Otherwise incomplete-check reason (exit 3). |
 | `passed` | boolean | Gate decision. False on tool errors. |
 | `reasons` | array of strings | Human-readable decision reasons. |
@@ -93,6 +117,11 @@ names and types are unchanged. `schema_version` versions this JSON contract.
 | `integrity_policy` | string | `strict` or `advisory`. |
 | `execution_mode` | string | `trusted-local`, `detector-only` or `unavailable`. |
 | `coverage_status` | string | `verified`, `not-verified` or `not-run`. |
+
+These commit fields are empty if collection fails. New signed log predicates
+include the same fields. The changeset digest covers the three commit IDs and
+collected changes. It does not attest an immutable working tree. Older entries
+continue to verify without the new fields.
 
 A finding object has string fields `rule`, `message`, `file`, `evidence` and
 `severity` (`block`, `warn`, `info`), plus integer `line` (0 when unavailable).

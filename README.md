@@ -120,6 +120,13 @@ Source-tree flags include `--staged`, `--base <ref>`, `--suite-base <reviewed-re
 `--include-untracked` adds new files to analysis. `--suites-file <path>` loads suites
 from an operator-supplied file.
 
+In the unreleased source, `--base` selects the reviewed policy commit. Detectors
+compare against its unique merge base with `HEAD`, so a branch behind main no
+longer appears to delete tests added only on main. Shallow checkouts work when
+the commits match or Git can show that one is an ancestor of the other. For
+diverged tips, use full history (`fetch-depth: 0`). If both sides changed a path
+differently, merge or rebase and rerun. Check the proposed merge separately.
+
 **Unreleased source-tree hardening:** checks now default to `--coverage-policy required`
 and `--integrity-policy strict`. Required coverage blocks missing/stale/invalid reports
 and missing or incompatible trusted baselines. Strict integrity blocks recognized

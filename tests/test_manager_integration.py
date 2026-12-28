@@ -136,6 +136,7 @@ def action_script():
     ({"COVERAGE_POLICY": "required; touch injection-marker"}, 1),
     ({"INTEGRITY_POLICY": "$(touch injection-marker)"}, 1),
     ({"MUTATION": "true; touch injection-marker"}, 1),
+    ({"PR_BASE_SHA": ""}, 3),
 ])
 def test_action_validates_policies_as_data_and_preserves_argv(repo, overrides, code):
     step = action_script()
