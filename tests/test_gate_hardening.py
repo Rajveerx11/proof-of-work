@@ -212,7 +212,7 @@ def test_staged_runs_index_not_worktree_and_does_not_mutate_either(tmp_path):
     baseline.write_text(_baseline(0))
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "baseline")
-    test.write_text("def test_value():\n    assert 2 == 2\n")
+    test.write_text("def test_value():\n    assert len('ab') == 2\n")
     _git(tmp_path, "add", "test_snapshot.py")
     test.write_text("def test_value():\n    assert False\n")
     index_before = _git(tmp_path, "ls-files", "--stage")

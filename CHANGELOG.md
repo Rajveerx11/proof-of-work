@@ -51,6 +51,8 @@ the installed Git commit as well as the package version.
   symlink was previously read as the coverage floor.
 - With `--root` below the repository top, a baseline committed at the top or under that root now
   applies to ordinary checks and configured suites. Each previously missed one of the two.
+- `weak-assert` no longer blocks documentation, data files or real checks such as
+  `assert 1 <= total`. It now also catches constant assertions such as `assert 2 == 2`.
 - Git commands time out after 60 seconds. Failed worktree creation explains the
   writable Git metadata requirement and returns CLI exit 3. Read-only Git base
   measurement and staged execution remain unsupported; no fallback runs.

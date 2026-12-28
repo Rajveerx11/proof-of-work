@@ -104,6 +104,40 @@ def test_weak_assert_warns():
         assert ("weak-assert", Severity.WARN) in _rules(asserts.check(d, ".")), line
 
 
+@pytest.mark.parametrize("path, language, line", [
+    ("test_a.py", "python", "    assert 1  # done"),
+    ("test_a.py", "python", "    assert (1), 'ok'"),
+    ("test_a.py", "python", "    assert 1 + 1 == 2"),
+    ("test_a.py", "python", "    assert 2 == 2"),
+    ("test_a.py", "python", "    assert 'refund works'"),
+    ("test_a.py", "python", "    if ready: assert 1"),
+    ("test_a.py", "python", "    assert True, ("),
+    ("test_a.py", "python", "    self.assertTrue(1, 'ok')"),
+    ("a.test.ts", "ts", "  expect(true).toBe(true)"),
+    ("test_a.py", "python", "    assert True or refund(5) == 5"),
+])
+def test_constant_assertions_warn(path, language, line):
+    d = Diff(files=[_f(path=path, language=language, is_test=True, added=[line])])
+    assert ("weak-assert", Severity.WARN) in _rules(asserts.check(d, "."))
+
+
+@pytest.mark.parametrize("path, language, line", [
+    ("test_a.py", "python", "    assert 1 <= shipping(10)"),
+    ("test_a.py", "python", "    assert 1 in totals"),
+    ("test_a.py", "python", "    assert 1 == count, 'one row'"),
+    ("test_a.py", "python", "    assert result"),
+    ("test_a.py", "python", "    path.write_text('assert True')"),
+    ("test_a.py", "python", "    ('sample', 'assert 1'),"),
+    ("test_a.py", "python", "    assert False, 'should not get here'"),
+    ("test_a.py", "python", "    assert re.match('\\d', code)"),
+    ("README.md", "", "Do not write `assert True` in a test."),
+    ("cases/weak.toml", "", "    assert True"),
+])
+def test_real_assertions_and_plain_text_do_not_warn(path, language, line):
+    d = Diff(files=[_f(path=path, language=language, is_test=bool(language), added=[line])])
+    assert asserts.check(d, ".") == []
+
+
 def test_removed_assert_net_warns():
     d = Diff(files=[_f(path="tests/test_a.py", is_test=True, language="python",
                        removed=["    assert x == 1", "    assert y == 2"],

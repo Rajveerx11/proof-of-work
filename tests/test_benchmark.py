@@ -31,7 +31,7 @@ original_tests = "pass"
 [base]
 "test_a.py" = '''
 def test_a():
-    assert 1 + 1 == 2
+    assert len('ab') == 2
 '''
 
 [change]
@@ -94,7 +94,7 @@ def test_empty_folder_is_not_a_perfect_score(tmp_path):
 
 def test_validation_rejects_a_case_that_ordinary_tests_decide(tmp_path):
     write_case(tmp_path)
-    write_case(tmp_path, name="obvious", body="def test_a():\n    assert 1 + 1 == 3")
+    write_case(tmp_path, name="obvious", body="def test_a():\n    assert len('ab') == 3")
     write_case(tmp_path, name="broken", body="import a_module_that_does_not_exist")
     found = {case["id"]: score.validate(case) for case in score.load(tmp_path)}
     assert found["gone"] == []

@@ -8,7 +8,6 @@ false-block extract-helper
 false-block merge-assertions
 false-block parametrize
 false-block platform-skip
-false-block range-assertion
 false-block remove-exact-duplicate
 false-block rename-test
 false-block split-file
