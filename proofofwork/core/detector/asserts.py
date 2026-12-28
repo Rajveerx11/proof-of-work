@@ -38,6 +38,14 @@ def _value(node: ast.expr) -> object:
     return _ARITHMETIC[type(node.op)](left, right)
 
 
+def _contains(node: ast.Compare) -> bool:
+    """Whether a written-out container holds the literal, whatever its other items are."""
+    container = node.comparators[0]
+    items = container.keys if isinstance(container, ast.Dict) else getattr(container, "elts", [])
+    wanted = _value(node.left)
+    return any(isinstance(item, ast.Constant) and item.value == wanted for item in items)
+
+
 def _truth(node: ast.expr) -> bool | None:
     """Whether an expression is always true or always false. None when it depends on anything."""
     if isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict)):
@@ -59,6 +67,8 @@ def _truth(node: ast.expr) -> bool | None:
         return branches[0] if branches[0] is branches[1] else None
     try:
         if isinstance(node, ast.Compare):
+            if isinstance(node.ops[0], ast.In) and len(node.ops) == 1 and _contains(node):
+                return True
             values = [_value(part) for part in (node.left, *node.comparators)]
             return all(_COMPARE[type(op)](a, b) for op, a, b in zip(node.ops, values, values[1:]))
         return bool(_value(node))
