@@ -307,9 +307,10 @@ def test_snapshot_preserves_internal_fixture_links(repo, target, staged):
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "fixture link")
     with engine._snapshot(str(repo), "HEAD", set(), staged=staged) as (snapshot, _):
-        link = Path(snapshot) / "pkg/link"
+        snapshot = Path(snapshot).resolve()  # Windows may name the temporary directory with a short path
+        link = snapshot / "pkg/link"
         assert link.is_symlink()
-        assert link.resolve() == (Path(snapshot) if target == ".." else link.parent / target)
+        assert link.resolve() == (snapshot if target == ".." else link.parent / target)
 
 
 @pytest.mark.parametrize("staged", [True, False])
@@ -375,8 +376,9 @@ def test_staged_package_directory_links(repo, packages, workspace):
     (packages / "lib").symlink_to(os.path.relpath(package, packages), target_is_directory=True)
     git(repo, "add", "-A")
     with engine._snapshot(str(repo), "HEAD", {"js"}, staged=True) as (snapshot, _):
-        link = Path(snapshot) / "node_modules/lib"
-        assert link.is_symlink() and link.resolve() == Path(snapshot) / package.relative_to(repo)
+        snapshot = Path(snapshot).resolve()
+        link = snapshot / "node_modules/lib"
+        assert link.is_symlink() and link.resolve() == snapshot / package.relative_to(repo)
         assert (link / "package.json").read_text() == '{"name":"lib"}'
 
 
@@ -415,7 +417,7 @@ def test_dangling_link_cannot_escape_via_installed_workspace(repo, packages):
     (repo / "lib").mkdir()
     (repo / "lib/package.json").write_text('{"name":"@scope/lib"}')
     (packages / "@scope").mkdir()
-    (packages / "@scope/lib").symlink_to("../../lib", target_is_directory=True)
+    (packages / "@scope/lib").symlink_to(Path("../../lib"), target_is_directory=True)
     (repo / "link").symlink_to("node_modules/@scope/lib/../../outside")
     git(repo, "add", "-A")
     with (
