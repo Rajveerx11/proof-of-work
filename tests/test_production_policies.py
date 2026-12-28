@@ -18,6 +18,9 @@ from proofofwork.core.detector.coverage_delta import METRIC
 from proofofwork.core.sandbox import RunOutput
 from proofofwork.types import Severity, TestResult
 
+PYTEST_REPORT = json.dumps({"version": 1, "exitstatus": 0, "tests": {"t": "passed"}, "collection_errors": [],
+                            "rewritten": [], "unfinished": [], "deselected": []})
+
 
 def git(root, *args):
     return subprocess.run(["git", *args], cwd=root, check=True,
@@ -214,7 +217,7 @@ def test_required_missing_instrumentation_or_fresh_report_blocks_real_git_check(
             if "import coverage" in cmd and missing == "tool":
                 return RunOutput(code=1, stdout="", stderr="coverage unavailable")
             if "-q" in cmd:
-                Path(kwargs["env"]["PROOFOFWORK_PYTEST_WITNESS"]).write_text('{"executed":1}')
+                Path(kwargs["env"]["PROOFOFWORK_PYTEST_WITNESS"]).write_text(PYTEST_REPORT)
             return RunOutput(code=0, stdout="", stderr="")
 
     monkeypatch.setattr("proofofwork.core.sandbox.get_sandbox", lambda _: Model())

@@ -1,13 +1,14 @@
 """Re-run the real suite through the sandbox and read the TRUE result.
 
-Never the agent's word: pass/fail comes from the process exit code, coverage from the
-tool's own JSON. Always routes through `sandbox.run(...)` so isolation stays swappable.
+Never the agent's word: pass/fail needs both the process exit code and a record of every test,
+coverage comes from the tool's own JSON. Always routes through `sandbox.run(...)` so isolation stays swappable.
 """
 from __future__ import annotations
 
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 
@@ -15,6 +16,8 @@ from ..types import TestResult
 from .sandbox import RunOutput, Sandbox
 
 _TAIL = 2000  # chars of output kept for debugging
+# Read by pytest_reporter.py, which is never imported here because pytest is optional.
+_REPORT_PATH = "PROOFOFWORK_PYTEST_WITNESS"
 
 
 def _tail(out: RunOutput) -> str:
@@ -35,9 +38,11 @@ def run_tests(sandbox: Sandbox, root: str, languages: set[str], *,
             return TestResult(ran=False, framework="+".join(
                 r.framework for r in (py, js) if r is not None),
                 raw=f"required {missing} test suite unavailable; both language suites required")
-        return TestResult(ran=py.ran and js.ran, passed=py.passed is True and js.passed is True,
+        results = (py.passed, js.passed)
+        passed = False if False in results else None if None in results else True
+        return TestResult(ran=py.ran and js.ran, passed=passed,
                           coverage=py.coverage, js_coverage=js.coverage,
-                          framework=f"{py.framework}+{js.framework}",
+                          framework=f"{py.framework}+{js.framework}", failed_tests=py.failed_tests,
                           raw=f"Python: {py.raw}\nJS/TS: {js.raw}")
     if python:
         return _run_python(sandbox, root, env=python_env, **coverage_args) or TestResult(ran=False)
@@ -52,35 +57,44 @@ def _has_module(sandbox: Sandbox, root: str, mod: str, env: dict[str, str] | Non
     return out.code == 0
 
 
-def _pytest_witness(directory: str, env: dict[str, str]) -> tuple[str, str, dict[str, str]]:
-    module = os.path.basename(directory).replace("-", "_") + "_witness"
+def _pytest_reporter(directory: str, env: dict[str, str]) -> tuple[str, str, dict[str, str]]:
+    # A unique name and location: the checked project may contain its own `proofofwork` package.
+    module = os.path.basename(directory).replace("-", "_") + "_reporter"
     path = os.path.join(directory, "executed.json")
-    with open(os.path.join(directory, module + ".py"), "w", encoding="utf-8") as f:
-        f.write(
-            "import json\nexecuted = 0\ncollect_only = False\n"
-            "def pytest_sessionstart(session):\n"
-            "    global collect_only\n"
-            "    collect_only = session.config.option.collectonly\n"
-            "def pytest_runtest_logreport(report):\n"
-            "    global executed\n"
-            "    if report.when == 'call' and not report.skipped:\n"
-            "        executed += 1\n"
-            "def pytest_sessionfinish(session, exitstatus):\n"
-            f"    with open({path!r}, 'w', encoding='utf-8') as f:\n"
-            "        json.dump({'executed': 0 if collect_only else executed}, f)\n"
-        )
+    shutil.copyfile(os.path.join(os.path.dirname(__file__), "pytest_reporter.py"),
+                    os.path.join(directory, module + ".py"))
     pythonpath = env.get("PYTHONPATH", os.environ.get("PYTHONPATH", ""))
     return module, path, {**env, "PYTHONPATH": os.pathsep.join((directory, pythonpath)),
-                         "PROOFOFWORK_PYTEST_WITNESS": path}
+                         _REPORT_PATH: path}
 
 
-def _executed_pytest(path: str) -> bool:
+def _load_record(path: str) -> dict | None:
     try:
         with open(path, encoding="utf-8") as f:
-            count = json.load(f)["executed"]
-        return isinstance(count, int) and not isinstance(count, bool) and count > 0
+            record = json.load(f)
+        lists = [record[key] for key in ("collection_errors", "rewritten", "unfinished", "deselected")]
+        if (record["version"] == 1 and type(record["exitstatus"]) is int and isinstance(record["tests"], dict)
+                and all(isinstance(value, list) for value in lists)
+                and set(record["tests"].values()) <= {"passed", "failed", "skipped", "xfailed", "not-run"}):
+            return record
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        pass
+    return None
+
+
+def _read_pytest_report(record: dict | None) -> tuple[bool, str, list[str]]:
+    """Return whether any test ran, why the record does not support a pass ("" if it does), and failed tests."""
+    if record is None:
+        return False, "pytest execution unavailable (missing or invalid test record)", []
+    tests = record["tests"]
+    lists = [record[key] for key in ("collection_errors", "rewritten", "unfinished")]
+    executed = any(outcome in ("passed", "failed") for outcome in tests.values())
+    failed = sorted(test for test, outcome in tests.items() if outcome == "failed")
+    for problem, names in (("could not be collected", lists[0]), ("failed but were reported otherwise", lists[1]),
+                           ("failed", failed), ("were collected but did not finish", lists[2])):
+        if names:
+            return executed, f"{len(names)} test(s) {problem}: {', '.join(map(str, names[:5]))}", failed
+    return executed, "" if executed else "pytest execution unavailable (no test ran)", failed
 
 
 def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = None,
@@ -90,7 +104,7 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
     if not _has_module(sandbox, root, "pytest", env):
         return None
     with tempfile.TemporaryDirectory(prefix="proofofwork-python-run-") as directory:
-        module, witness, run_env = _pytest_witness(directory, env)
+        module, witness, run_env = _pytest_reporter(directory, env)
         args = ["-m", "pytest", "-q", "-p", module]
         coverage = None
         detail = ""
@@ -110,15 +124,23 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
             coverage = _read_coverage_json(cov_path) if report.code == 0 and not report.timed_out else None
             if coverage is None:
                 detail = "\ncoverage report unavailable/invalid: " + _tail(report)
-        executed = _executed_pytest(witness)
-        if not executed:
-            detail += "\npytest execution unavailable (missing witness or non-execution mode)"
-        # 0: all passed or skipped, 5: none collected, 1: some failed, which needs a test that ran.
-        finished = not run.timed_out and (run.code in (0, 5) or (run.code == 1 and executed))
+        record = _load_record(witness)
+        executed, problem, failed = _read_pytest_report(record)
+        if problem:
+            detail += "\n" + problem
+        # A project hook can change the exit code, so use the recorded one when it says more.
+        code = record["exitstatus"] if record and run.code in (0, 1, 5) else run.code
+        # 0: all passed or skipped, 1: some failed, 5: none collected. Tests that cannot be collected
+        # make pytest stop with another code, which is a result. Any other stop is not one, and neither
+        # is code 1 or 5 when tests are missing and nothing failed.
+        stopped = record is not None and code != 0 and record["unfinished"] and not (failed or record["rewritten"])
+        finished = (record is not None and not run.timed_out
+                    and (bool(record["collection_errors"]) or (code in (0, 1, 5) and not stopped)))
         if not finished:
-            detail += f"\npytest did not finish (exit code {run.code})"
-        return TestResult(ran=executed, passed=(run.code == 0 and executed) if finished else None,
-                          coverage=coverage, framework="pytest", raw=_tail(run) + detail)
+            detail += f"\npytest did not finish (exit code {code})"
+        return TestResult(ran=executed, passed=(run.code == code == 0 and not problem) if finished else None,
+                          coverage=coverage, framework="pytest", raw=_tail(run) + detail,
+                          failed_tests=failed[:100])
 
 
 def _percentage(summary: dict, total_key: str, covered_key: str, percent_key: str) -> float | None:

@@ -74,6 +74,7 @@ class TestResult:
     js_coverage: float | None = None   # separate JS/TS percentage in mixed suites
     framework: str = ""                # pytest | vitest | jest
     raw: str = ""                      # captured tail, for debugging
+    failed_tests: list[str] = field(default_factory=list)  # pytest node IDs, at most 100
     suite_base: str = ""               # immutable reviewed config commit (configured mode)
     evidence: str = ""                 # exit-code only; not whole-candidate attestation
     required_suites: list[str] = field(default_factory=list)

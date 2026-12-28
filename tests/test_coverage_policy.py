@@ -22,6 +22,8 @@ from proofofwork.types import Severity, TestResult
 PY_REPORT = {"meta": {"branch_coverage": False}, "files": {"app.py": {}},
              "totals": {"num_statements": 10, "covered_lines": 10, "percent_covered": 100}}
 JS_REPORT = {"total": {"lines": {"total": 10, "covered": 10, "pct": 100}}}
+PYTEST_REPORT = json.dumps({"version": 1, "exitstatus": 0, "tests": {"t": "passed"}, "collection_errors": [],
+                            "rewritten": [], "unfinished": [], "deselected": []})
 JS_WITNESS = {"numPassedTests": 1, "numFailedTests": 0, "numFailedTestSuites": 0, "success": True}
 
 
@@ -91,7 +93,7 @@ def test_python_report_failure_cannot_reuse_stale_data(tmp_path, report_code, wr
             assert Path(env["COVERAGE_FILE"]).parent != tmp_path
             assert not Path(env["COVERAGE_FILE"]).exists()
             if "-q" in cmd:
-                Path(env["PROOFOFWORK_PYTEST_WITNESS"]).write_text('{"executed":1}')
+                Path(env["PROOFOFWORK_PYTEST_WITNESS"]).write_text(PYTEST_REPORT)
             if "json" in cmd:
                 destinations.append(cmd[-1])
                 assert not Path(cmd[-1]).exists()
@@ -114,7 +116,7 @@ def test_missing_python_coverage_tool_and_explicit_test_only_are_not_verified(tm
         def run(self, cmd, **kwargs):
             commands.append(cmd)
             if "-q" in cmd:
-                Path(kwargs["env"]["PROOFOFWORK_PYTEST_WITNESS"]).write_text('{"executed":1}')
+                Path(kwargs["env"]["PROOFOFWORK_PYTEST_WITNESS"]).write_text(PYTEST_REPORT)
             return RunOutput(code=1 if "import coverage" in cmd else 0, stdout="", stderr="")
     result = runner._run_python(Model(), str(tmp_path), collect_coverage=collect_coverage)
     assert result.passed and result.coverage is None and "NOT verified" in result.raw
@@ -229,11 +231,13 @@ def test_a_pytest_crash_is_reported_apart_from_a_run_without_tests(tmp_path):
     (tmp_path / "test_app.py").write_text("import pytest\n\ndef test_value():\n    pytest.skip('later')\n")
     skipped = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
     assert not skipped.ran and skipped.passed is False
-    for hook, code in (("pytest_sessionstart()", 3), ("pytest_runtest_setup()", 1)):
-        (tmp_path / "conftest.py").write_text(f"def {hook}:\n    raise RuntimeError\n")
-        crashed = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
-        assert not crashed.ran and crashed.passed is None, crashed.raw
-        assert f"pytest did not finish (exit code {code})" in crashed.raw
+    (tmp_path / "conftest.py").write_text("def pytest_sessionstart():\n    raise RuntimeError\n")
+    crashed = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+    assert not crashed.ran and crashed.passed is None, crashed.raw
+    assert "pytest did not finish (exit code 3)" in crashed.raw
+    (tmp_path / "conftest.py").write_text("def pytest_runtest_setup():\n    raise RuntimeError\n")
+    broken = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+    assert broken.passed is False and broken.failed_tests == ["test_app.py::test_value"], broken.raw
 
 
 @pytest.mark.parametrize("collect_coverage", [True, False])

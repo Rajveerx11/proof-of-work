@@ -380,6 +380,9 @@ A strong filter, not an oracle:
 - **Diff heuristics are a net, not a proof.** The authoritative signals are the test re-run,
   coverage, and mutation testing; the AST and regex checks are the extra net. A determined
   adversary can evade the syntactic checks.
+- **pytest results are recorded inside pytest.** The gate notices forced exit codes, edited reports and
+  hooks that swallow a failed check. It cannot notice a `conftest.py` that claims to run a test itself
+  and does not, or code written to attack the recorder.
 - **Local evaluation is trusted execution.** Process groups, Windows Job Objects, bounded output,
   and disposable workspaces reduce accidents and races; they do not isolate hostile code from the
   host. Use a container or microVM for untrusted fixtures or commands.

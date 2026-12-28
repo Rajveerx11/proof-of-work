@@ -58,6 +58,9 @@ the installed Git commit as well as the package version.
   symlink was previously read as the coverage floor.
 - With `--root` below the repository top, a baseline committed at the top or under that root now
   applies to ordinary checks and configured suites. Each previously missed one of the two.
+- A pytest run passes only when every collected test finished and none failed, recorded inside
+  pytest from each test's own result. A `conftest.py` or plugin that forces the exit code or rewrites a
+  failed report previously passed.
 - `weak-assert` no longer blocks documentation, data files or real checks such as
   `assert 1 <= total`. It now also catches constant assertions such as `assert 2 == 2`.
 - Git commands time out after 60 seconds. Failed worktree creation explains the
