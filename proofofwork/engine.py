@@ -9,14 +9,25 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 from .core import budget
+from .core.budget import BudgetExceeded
+from .core.gitdiff import _Budget, _reparse, git_budget, regular_chunks
 from .core.sandbox import RequiredCommands, SandboxError
 from .types import Diff, Finding, MutationResult, Severity, TestResult, Verdict
+
+_PREPARATION_SECONDS = 300
+_SNAPSHOT_BYTES = 2 * 1024**3
+_SNAPSHOT_FILES = 250_000
+_DEPENDENCY_BYTES = 2 * 1024**3
+_DEPENDENCY_FILES = 250_000
+_INPUT_BYTES = 32 * 1024**2
+_INPUT_LINES = 1_000_000
 
 DEFAULT_DB = ".proofofwork/log.db"
 
@@ -112,7 +123,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
                           update_baseline, db_path, coverage_drop_threshold, extra_findings,
                           suite_base, coverage_policy, integrity_policy, sandbox_kind,
                           sandbox_image, measure_base_coverage, include_untracked, suites_file)
-    except (budget.BudgetExceeded, KeyboardInterrupt) as exc:
+    except (BudgetExceeded, KeyboardInterrupt) as exc:
         detail = str(exc) or "check interrupted; rerun to obtain complete evidence"
         return Verdict(passed=False, reasons=[detail], tool_error=detail,
                        coverage_policy=coverage_policy, integrity_policy=integrity_policy,
@@ -158,6 +169,8 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
             db_path = (os.path.join(root, _git(root, "rev-parse", "--git-path",
                                                   "proofofwork/log.db").strip())
                        if staged else os.path.join(root, DEFAULT_DB))
+    except BudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 - git failures must not become empty passing diffs
         detail = f"cannot collect git diff: {exc}"
         return Verdict(passed=False, reasons=[f"BLOCK git-diff: {detail}"],
@@ -340,7 +353,10 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
                 "reviewed commands provide exit-code test-execution evidence only; "
                 "coverage and whole-candidate/launcher attestation are unsupported"))
         except Exception as exc:  # noqa: BLE001 - fail closed
-            tool_error = f"cannot run configured suites; check the environment and rerun: {exc}"
+            if isinstance(exc, (GitError, _DependencyUnavailable, SandboxError, OSError)):
+                tool_error = str(exc)
+            else:
+                tool_error = f"cannot run configured suites; check the environment and rerun: {exc}"
             findings.append(Finding("suite-config-error", Severity.BLOCK, str(exc)))
     if run_tests and not configured and execution_allowed:
         from .core.detector.coverage_delta import (
@@ -356,10 +372,8 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         try:
             coverage_args = {} if coverage_policy == "required" else {"collect_coverage": False}
             if staged:
-                with _index_snapshot(root, diff.candidate_commit) as (snapshot, directory):
-                    _prepare_staged_dependencies(root, snapshot, execution_languages)
-                    python_env = (_staged_python_env(root, snapshot, directory)
-                                  if "python" in execution_languages else None)
+                with _snapshot(root, diff.candidate_commit, execution_languages,
+                               staged=True) as (snapshot, python_env):
                     tests = _run(RequiredCommands(), snapshot, execution_languages,
                                  **({"python_env": python_env} if python_env else {}), **coverage_args)
             else:
@@ -501,7 +515,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         verdict.passed = False
         verdict.coverage_status = "not-verified" if run_tests else "not-run"
         verdict.entry_hash = ""
-        if isinstance(e, budget.BudgetExceeded):
+        if isinstance(e, BudgetExceeded):
             verdict.tool_error = str(e)
             verdict.reasons = [str(e)]
             return verdict
@@ -523,32 +537,36 @@ def _coverage_measurements(tests: TestResult) -> dict[str, float | None]:
 
 def _measure_base(root: str, ref: str, languages: set[str]) -> TestResult:
     """Measure an immutable base with compatible trusted installed dependencies."""
-    from .core.gitdiff import _git
     from .core.runner import run_tests
 
     if not ref:
         raise ValueError("base measurement requires an immutable Git commit")
-    with tempfile.TemporaryDirectory(prefix="proofofwork-base-") as directory:
-        snapshot = os.path.join(directory, "tree")
-        _git(root, "worktree", "add", "--detach", snapshot, ref)
-        try:
-            _check_base_dependencies(root, snapshot, languages)
-            _prepare_staged_dependencies(root, snapshot, languages)
-            env = (_staged_python_env(root, snapshot, directory) if "python" in languages else None)
-            return run_tests(RequiredCommands(), snapshot, languages,
-                             **({"python_env": env} if env else {}))
-        finally:
-            try:
-                _git(root, "worktree", "remove", "--force", snapshot)
-            except RuntimeError as error:
-                shutil.rmtree(snapshot, ignore_errors=True)
-                try:
-                    _git(root, "worktree", "remove", "--force", snapshot)
-                except RuntimeError:
-                    raise error
+    with _snapshot(root, ref, languages, staged=False) as (snapshot, env):
+        return run_tests(RequiredCommands(), snapshot, languages,
+                         **({"python_env": env} if env else {}))
 
 
-def _check_base_dependencies(root: str, snapshot: str, languages: set[str]) -> None:
+def _walk(root, budget, label, limit, skip=()):
+    """Count directories too. Unlike os.walk, never silently skip failed scans."""
+    pending = [Path(root)]
+    count = 0
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                budget.remaining()
+                count += 1
+                if count > limit:
+                    raise _DependencyUnavailable(f"{label} exceeded {limit} files; reduce the tree and retry")
+                if entry.name in skip:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                path = Path(entry.path)
+                if stat.S_ISDIR(info.st_mode) and not _reparse(info):
+                    pending.append(path)
+                yield path, info
+
+
+def _check_base_dependencies(root: str, snapshot: str, languages: set[str], budget=None) -> None:
     """Refuse dependency reuse across changed inputs or unsupported workspace layouts.
 
     Installed dependencies remain trusted launcher inputs, not attested artifacts.
@@ -564,19 +582,35 @@ def _check_base_dependencies(root: str, snapshot: str, languages: set[str]) -> N
         names.update({"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
                       "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock", "bun.lockb",
                       ".npmrc", ".yarnrc", ".yarnrc.yml", ".node-version", ".nvmrc"})
+
+    budget = budget or _Budget(_PREPARATION_SECONDS)
+
     def inputs(directory):
         found = {}
-        for parent, dirs, files in os.walk(directory, followlinks=False):
-            dirs[:] = [d for d in dirs if d not in {".git", "node_modules", ".venv", "venv",
-                                                   "__pycache__", ".proofofwork"}]
-            for name in files:
-                if name in names or ("python" in languages and name.startswith("requirements")):
-                    path = Path(parent) / name
-                    if path.is_symlink():
-                        raise ValueError("base measurement cannot reuse linked dependency inputs")
-                    found[path.relative_to(directory).as_posix()] = path.read_bytes()
+        size = lines = 0
+        skip = {".git", "node_modules", ".venv", "venv", "__pycache__", ".proofofwork"}
+        for path, _ in _walk(directory, budget, "dependency scan", _SNAPSHOT_FILES, skip):
+            if path.name in names or ("python" in languages and path.name.startswith("requirements")):
+                content = bytearray()
+                for chunk in regular_chunks(path):
+                    budget.remaining()
+                    size += len(chunk)
+                    lines += chunk.count(b"\n")
+                    if size > _INPUT_BYTES or lines > _INPUT_LINES:
+                        limit = f"{_INPUT_BYTES} bytes" if size > _INPUT_BYTES else f"{_INPUT_LINES} lines"
+                        raise _DependencyUnavailable(f"dependency inputs exceeded {limit}; "
+                                                     "measure the reviewed base independently")
+                    content.extend(chunk)
+                found[path.relative_to(directory).as_posix()] = bytes(content)
         return found
-    candidate, base = inputs(root), inputs(snapshot)
+
+    try:
+        candidate, base = inputs(root), inputs(snapshot)
+    except BudgetExceeded:
+        raise
+    except (OSError, ValueError) as exc:
+        raise _DependencyUnavailable(f"cannot read dependency inputs: {exc}; "
+                                     "check file types and permissions and retry") from exc
     if candidate != base:
         raise ValueError("base dependency inputs differ from candidate; install and measure "
                          "the reviewed base independently instead of reusing candidate dependencies")
@@ -718,40 +752,95 @@ def _python_group_dependencies(groups: dict) -> list[str]:
 
 def _run_configured_tests(root: str, suites: list[dict], commit: str, *,
                           staged: bool, candidate_commit: str) -> TestResult:
-    from .core.sandbox import get_sandbox
     from .core.suites import run_suites
 
     if not staged:
-        return run_suites(get_sandbox("local"), root, suites, commit, source_root=root)
-    with _index_snapshot(root, candidate_commit) as (snapshot, directory):
-        # Validate links, but do not require/copy a root node_modules for arbitrary
-        # commands. Their explicit prerequisites must exist in the index.
-        _prepare_staged_dependencies(root, snapshot, set())
-        env = _staged_python_env(root, snapshot, directory)
-        return run_suites(get_sandbox("local"), snapshot, suites, commit,
+        return run_suites(RequiredCommands(), root, suites, commit, source_root=root)
+    # Configured commands declare their own prerequisites, including JS tools.
+    with _snapshot(root, candidate_commit, {"python"}, staged=True) as (snapshot, env):
+        return run_suites(RequiredCommands(), snapshot, suites, commit,
                           source_root=root, env=env)
 
 
+def _snapshot_paths(root, ref, staged, budget):
+    """Bound checkout before materializing blobs. Count repeated objects per path."""
+    from .core.gitdiff import _git, _git_with_input
+
+    listing = (_git(root, "ls-files", "--full-name", "-s", "-z") if staged else
+               _git(root, "ls-tree", "--full-tree", "-r", "-z", "-l", ref))
+    if listing and not listing.endswith("\0"):
+        raise _DependencyUnavailable("incomplete Git snapshot listing; check the index and retry")
+    if listing.count("\0") > _SNAPSHOT_FILES:
+        raise _DependencyUnavailable(f"snapshot exceeded {_SNAPSHOT_FILES} files; reduce the tree and retry")
+    paths = {}
+    objects = []
+    for record in listing.split("\0")[:-1]:
+        budget.remaining()
+        header, _, path = record.partition("\t")
+        fields = header.split()
+        if not path or path in paths or len(fields) != (3 if staged else 4):
+            raise _DependencyUnavailable(f"invalid snapshot entry {path!r}; check the index and retry")
+        mode = fields[0]
+        if staged and fields[2] != "0":
+            raise _DependencyUnavailable(f"unmerged snapshot entry {path!r}; resolve conflicts and retry")
+        if mode == "160000":
+            # A gitlink names a commit in another repository. Git leaves an empty directory.
+            continue
+        if mode not in {"100644", "100755", "120000"}:
+            raise _DependencyUnavailable(f"unsupported snapshot entry {path!r}; check the index and retry")
+        if staged:
+            objects.append(fields[1] + "\n")
+            paths[path] = 0
+        else:
+            if fields[1] != "blob" or not fields[3].isdigit():
+                raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the tree and retry")
+            paths[path] = int(fields[3])
+
+    if objects:
+        output = _git_with_input(root, "".join(objects), "cat-file", "--batch-check=%(objecttype) %(objectsize)")
+        if not output.endswith("\n") or output.count("\n") != len(objects):
+            raise _DependencyUnavailable("incomplete Git object sizes; check the index and retry")
+        for path, line in zip(paths, output.splitlines(), strict=True):
+            budget.remaining()
+            kind, _, length = line.partition(" ")
+            if kind != "blob" or not length.isdigit():
+                raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the index and retry")
+            paths[path] = int(length)
+    if sum(paths.values()) > _SNAPSHOT_BYTES:
+        raise _DependencyUnavailable(f"snapshot exceeded {_SNAPSHOT_BYTES} bytes; reduce the tree and retry")
+    return paths
+
+
 @contextmanager
-def _index_snapshot(root: str, candidate_commit: str):
-    """Materialize the caller's index without changing it; clean only our worktree."""
+def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
+    """Share preparation limits across checkout, validation and installed packages."""
     from .core.gitdiff import _git
 
-    with tempfile.TemporaryDirectory(prefix="proofofwork-index-") as directory:
+    with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
         snapshot = os.path.join(directory, "tree")
-        _git(root, "worktree", "add", "--detach", "--no-checkout", snapshot, candidate_commit)
+        created = False
         try:
-            _git(root, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
-            yield snapshot, directory
+            with git_budget(_PREPARATION_SECONDS) as budget:
+                expected = _snapshot_paths(root, ref, staged, budget)
+                options = ["--no-checkout"] if staged else []
+                _git(root, "worktree", "add", "--detach", *options, snapshot, ref)
+                created = True
+                if staged:
+                    _git(root, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
+                _prepare_staged_dependencies(root, snapshot, languages, expected=expected,
+                                             budget=budget, base=not staged)
+                env = _staged_python_env(root, snapshot, directory) if "python" in languages else None
+            yield snapshot, env
         finally:
-            try:
-                _git(root, "worktree", "remove", "--force", snapshot)
-            except RuntimeError as remove_error:
-                shutil.rmtree(snapshot, ignore_errors=True)
+            if created or os.path.isfile(os.path.join(snapshot, ".git")):
                 try:
                     _git(root, "worktree", "remove", "--force", snapshot)
-                except RuntimeError:
-                    raise remove_error
+                except RuntimeError as remove_error:
+                    shutil.rmtree(snapshot, ignore_errors=True)
+                    try:
+                        _git(root, "worktree", "remove", "--force", snapshot)
+                    except RuntimeError:
+                        raise remove_error
 
 
 def _staged_python_env(root: str, snapshot: str, directory: str) -> dict[str, str]:
@@ -791,36 +880,148 @@ def _staged_python_env(root: str, snapshot: str, directory: str) -> dict[str, st
             "PYTHONNOUSERSITE": "1"}
 
 
-def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str]) -> None:
-    """Bring only ignored installed JS packages into the isolated index tree."""
+def _safe_link(path, info, root, label, *, packages=None):
+    """Snapshot fixtures may dangle. Installed package links must resolve after relocation."""
+    if stat.S_ISLNK(info.st_mode):
+        target = os.readlink(path)
+        if not os.path.isabs(target) and not os.path.splitdrive(target)[0]:
+            try:
+                resolved = path.resolve(strict=packages is not None)
+                if resolved.is_relative_to(root):
+                    if packages is None:
+                        return target
+                    # npm links workspaces to package directories outside node_modules.
+                    if resolved not in path.parents and (
+                        resolved.is_relative_to(packages) or (resolved / "package.json").is_file()
+                    ):
+                        return target
+            except (OSError, RuntimeError):
+                pass
+    elif not _reparse(info) and (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+        return None
+    raise _DependencyUnavailable(f"{label} or unsupported file: {path}; use regular files or internal links")
+
+
+def _check_short_files(root, paths):
+    """Only checkout conversions can explain a file shorter than its blob."""
+    from .core.gitdiff import _git, _git_with_input
+
+    top = _git(root, "rev-parse", "--show-toplevel").removesuffix("\n")
+    attrs = ("working-tree-encoding", "filter")
+    output = _git_with_input(top, "\0".join(paths) + "\0", "check-attr", "--cached", "-z", "--stdin", *attrs)
+    if not output.endswith("\0") or output.count("\0") != len(paths) * len(attrs) * 3:
+        raise _DependencyUnavailable("incomplete Git attributes; check the index and retry")
+    fields = iter(output.split("\0"))
+    for path in paths:
+        converted = False
+        for attr in attrs:
+            if next(fields) != path or next(fields) != attr:
+                raise _DependencyUnavailable(f"incomplete Git attributes for {path!r}; check the index and retry")
+            value = next(fields)
+            if value and value not in {"unspecified", "unset", "set"}:
+                converted = True
+        if not converted:
+            raise _DependencyUnavailable(f"incomplete checkout of {path!r}; "
+                                         "check Git filters and free space and retry")
+
+
+def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str], *,
+                                 expected=None, budget=None, base=False) -> None:
+    """Check the actual checkout, then add only compatible installed dependencies."""
+    budget = budget or _Budget(_PREPARATION_SECONDS)
+    tree = Path(snapshot).resolve()
+    size = 0
+    short = []
+    links = []
+    link_error = "staged snapshot link escapes snapshot"
+    try:
+        if expected is None:
+            tree.mkdir(exist_ok=True)
+        for path, info in _walk(tree, budget, "snapshot", _SNAPSHOT_FILES):
+            if _safe_link(path, info, tree, link_error) is not None:
+                links.append((path, info))
+            if stat.S_ISDIR(info.st_mode):
+                continue
+            size += info.st_size
+            if size > _SNAPSHOT_BYTES:
+                raise _DependencyUnavailable(f"snapshot exceeded {_SNAPSHOT_BYTES} bytes; reduce the tree and retry")
+            if expected is not None:
+                name = path.relative_to(tree).as_posix()
+                length = expected.pop(name, 0)
+                if stat.S_ISREG(info.st_mode) and info.st_size < length:
+                    short.append(name)
+    except BudgetExceeded:
+        raise
+    except OSError as exc:
+        raise _DependencyUnavailable(f"cannot inspect snapshot: {exc}; check permissions and retry") from exc
+    if expected:
+        raise _DependencyUnavailable(f"incomplete snapshot, missing {min(expected)!r}; "
+                                     "check sparse checkout and skip-worktree entries and retry")
+    if short:
+        _check_short_files(snapshot if base else root, short)
+    if base:
+        _check_base_dependencies(root, snapshot, languages, budget)
+    if languages.intersection({"js", "ts"}):
+        _copy_packages(root, snapshot, budget)
+        # Previously dangling links can now traverse newly installed package links.
+        for path, info in links:
+            budget.remaining()
+            _safe_link(path, info, tree, link_error)
+
+
+def _copy_packages(root, snapshot, budget):
     from .core.gitdiff import _git
 
-    snapshot_root = Path(snapshot).resolve()
-    for parent, dirs, files in os.walk(snapshot, followlinks=False):
-        for name in (*dirs, *files):
-            path = Path(parent) / name
-            if not path.resolve().is_relative_to(snapshot_root):
-                raise ValueError(f"staged snapshot link escapes snapshot: {path}")
-    if not languages.intersection({"js", "ts"}):
-        return
-    packages = Path(root) / "node_modules"
-    if (not packages.is_dir() or packages.is_symlink()
-            or not packages.resolve().is_relative_to(Path(root).resolve())
-            or packages.resolve() == Path(root).resolve()):
-        raise _DependencyUnavailable("staged JS tests require installed, ignored node_modules")
+    packages = Path(root).resolve() / "node_modules"
     try:
+        info = packages.lstat()
+        if not stat.S_ISDIR(info.st_mode) or _reparse(info):
+            raise _DependencyUnavailable("staged JS tests require installed, ignored node_modules")
         _git(root, "check-ignore", "--quiet", "--", "node_modules")
-    except RuntimeError as exc:
-        raise _DependencyUnavailable("staged JS tests require ignored node_modules") from exc
-    package_root = packages.resolve()
-    for parent, dirs, files in os.walk(packages, followlinks=False):
-        for name in (*dirs, *files):
-            path = Path(parent) / name
-            if (not path.resolve().is_relative_to(package_root)
-                    or (path.is_symlink() and os.path.isabs(os.readlink(path)))
-                    or (hasattr(path, "is_junction") and path.is_junction())):
-                raise ValueError(f"node_modules link escapes installed dependencies: {path}")
-    shutil.copytree(packages, Path(snapshot) / "node_modules", symlinks=True)
+    except BudgetExceeded:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise _DependencyUnavailable("staged JS tests require installed, ignored node_modules; "
+                                     f"check the installation and .gitignore: {exc}") from exc
+
+    destination = Path(snapshot).resolve() / "node_modules"
+    links = []
+    size = 0
+    try:
+        destination.mkdir()
+        for path, info in _walk(packages, budget, "node_modules", _DEPENDENCY_FILES):
+            target = destination / path.relative_to(packages)
+            link = _safe_link(path, info, packages.parent, "node_modules link escapes installed dependencies",
+                              packages=packages)
+            if stat.S_ISDIR(info.st_mode):
+                target.mkdir()
+                continue
+            size += info.st_size
+            if size > _DEPENDENCY_BYTES:
+                raise _DependencyUnavailable(f"node_modules exceeded {_DEPENDENCY_BYTES} bytes; "
+                                             "prune unused packages and retry")
+            if link is not None:
+                target.symlink_to(link, target_is_directory=path.is_dir())
+                links.append(target)
+                continue
+            with target.open("xb") as output:
+                for chunk in regular_chunks(path):
+                    budget.remaining()
+                    if output.tell() + len(chunk) > info.st_size:
+                        raise _DependencyUnavailable(f"node_modules changed: {path}; stop writes and retry")
+                    output.write(chunk)
+                if output.tell() != info.st_size:
+                    raise _DependencyUnavailable(f"incomplete node_modules file: {path}; stop writes and retry")
+            target.chmod(stat.S_IMODE(info.st_mode))
+        # A relative link can leave the tree and re-enter it only at its original location.
+        for link in links:
+            budget.remaining()
+            _safe_link(link, link.lstat(), destination.parent, "node_modules link escapes snapshot",
+                       packages=destination)
+    except BudgetExceeded:
+        raise
+    except OSError as exc:
+        raise _DependencyUnavailable(f"cannot copy node_modules: {exc}; check installation and permissions") from exc
 
 
 def _decide(findings: list[Finding], tests: TestResult, *,

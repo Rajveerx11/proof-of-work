@@ -28,6 +28,14 @@ class SandboxError(RuntimeError):
     """Backend unavailable, unsafe input, or disposal not confirmed."""
 
 
+class IncompleteCommand(SandboxError):
+    """Retain the process result for callers that report individual suite outcomes."""
+
+    def __init__(self, message: str, output: RunOutput):
+        super().__init__(message)
+        self.output = output
+
+
 def get_sandbox(kind: str = "local", *, image: str | None = None) -> Sandbox:
     if kind == "local":
         if image is not None:
@@ -55,8 +63,9 @@ class RequiredCommands:
         output = self.sandbox.run(*args, **kwargs)
         budget.checkpoint()
         if output.timed_out:
-            raise SandboxError("required command timed out; check slow tests and rerun: "
-                               + (output.stdout + output.stderr)[-2000:])
+            raise IncompleteCommand("required command timed out; check slow tests and rerun: "
+                                    + (output.stdout + output.stderr)[-2000:], output)
         if type(output.code) is not int or output.code < 0:
-            raise SandboxError("required command interrupted; check the test environment and rerun")
+            raise IncompleteCommand("required command interrupted; check the test environment and rerun",
+                                    output)
         return output

@@ -91,13 +91,13 @@ def test_git_command_failures_raise_instead_of_empty_diff(monkeypatch, repo, fai
             raise subprocess.TimeoutExpired("git", 60)
         return subprocess.CompletedProcess(args[0], 128, b"", b"fatal: broken repository")
 
-    monkeypatch.setattr(gitdiff.subprocess, "run", fail)
+    monkeypatch.setattr(gitdiff, "_run_git", fail)
     with pytest.raises(gitdiff.GitError):
         gitdiff.collect_diff(str(repo))
 
 
 def test_worktree_failure_explains_read_only_git(monkeypatch, repo):
-    monkeypatch.setattr(gitdiff.subprocess, "run", lambda *a, **k:
+    monkeypatch.setattr(gitdiff, "_run_git", lambda *a, **k:
                         subprocess.CompletedProcess(a[0], 128, b"", b"Read-only file system"))
     with pytest.raises(gitdiff.GitError, match="read-only .git is unsupported"):
         gitdiff._git(str(repo), "worktree", "add", "--detach", "/unused", "HEAD")

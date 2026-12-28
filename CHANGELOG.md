@@ -51,6 +51,11 @@ the installed Git commit as well as the package version.
 
 ### Fixed
 
+- Git collection, snapshot preparation and installed JS dependency copies now
+  [enforce resource limits](docs/agent-integration.md#collection-and-preparation-limits).
+  Incomplete evidence, unsafe links and exceeded limits stop verification with
+  exit 3 before a partial tree can run.
+
 - A committed coverage baseline that Git cannot read, because of a timeout or a damaged or
   partial clone, now blocks with exit 3. It previously counted as no baseline, which let
   `--coverage-policy test-only` pass and let base measurement replace the reviewed floor.

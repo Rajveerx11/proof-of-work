@@ -1,6 +1,7 @@
 """Trusted-local commands and the shared check deadline."""
 import json
 import os
+import queue
 import signal
 import sqlite3
 import subprocess
@@ -350,16 +351,76 @@ def test_git_commands_use_remaining_budget(tmp_path, monkeypatch):
 
     repo(tmp_path)
     limits = []
-    original = subprocess.run
+    original = gitdiff._run_git
 
     def capture(*args, **kwargs):
         limits.append(kwargs["timeout"])
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(gitdiff.subprocess, "run", capture)
+    monkeypatch.setattr(gitdiff, "_run_git", capture)
     with budget.limit(10):
         gitdiff.collect_diff(str(tmp_path))
     assert len(limits) > 1 and 0 < limits[-1] < limits[0] <= 10
+
+
+@pytest.mark.parametrize("failure", [queue.Empty(), subprocess.TimeoutExpired("git", 1)])
+def test_git_timeout_reports_the_limiting_budget(tmp_path, monkeypatch, failure):
+    from proofofwork.core import budget
+
+    limits = []
+
+    def timeout(*args, **kwargs):
+        limits.append(kwargs["timeout"])
+        raise failure
+
+    monkeypatch.setattr(gitdiff, "_run_git", timeout)
+    with budget.limit(10), gitdiff.git_budget(120), pytest.raises(budget.BudgetExceeded, match="--time-budget"):
+        gitdiff._git_with_input(str(tmp_path), "HEAD\n", "cat-file", "--batch-check")
+    with budget.limit(100), gitdiff.git_budget(5), pytest.raises(gitdiff.GitError, match="seconds"):
+        gitdiff._git(str(tmp_path), "status")
+    with budget.limit(100), gitdiff.git_budget(300), pytest.raises(gitdiff.GitError, match="60 seconds"):
+        gitdiff._git(str(tmp_path), "status")
+    assert 0 < limits[1] <= 5 < limits[0] <= 10
+    assert limits[2] == 60
+
+
+def test_expired_check_allows_only_shared_worktree_cleanup_grace(tmp_path, monkeypatch):
+    from proofofwork.core import budget
+
+    now = 0
+    limits = []
+
+    def remove(argv, **kwargs):
+        assert argv[-3:-1] == ["worktree", "remove"]
+        limits.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(budget, "monotonic", lambda: now)
+    monkeypatch.setattr(gitdiff, "_run_git", remove)
+    with budget.limit(10):
+        now = 10
+        with pytest.raises(budget.BudgetExceeded):
+            gitdiff._git(str(tmp_path), "status")
+        for now in (10, 11):
+            gitdiff._git(str(tmp_path), "worktree", "remove", "tree")
+        now = 12
+        with pytest.raises(budget.BudgetExceeded):
+            gitdiff._git(str(tmp_path), "worktree", "remove", "tree")
+    assert limits == [2, 1]
+
+
+def test_check_deadline_interrupts_snapshot_walk(tmp_path, monkeypatch):
+    from proofofwork.core import budget
+
+    (tmp_path / "tracked.py").touch()
+    now = 0
+    monkeypatch.setattr(budget, "monotonic", lambda: now)
+    with budget.limit(10):
+        phase = gitdiff._Budget(engine._PREPARATION_SECONDS)
+        assert phase.remaining() == 10
+        now = 10
+        with pytest.raises(budget.BudgetExceeded):
+            engine._prepare_staged_dependencies(str(tmp_path), str(tmp_path), set(), budget=phase)
 
 
 @pytest.mark.parametrize("seconds", ["-1", "0"])

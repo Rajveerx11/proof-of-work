@@ -18,8 +18,9 @@ handling were already correct at the audited `04cf2c3`; regression tests preserv
 Base measurement and staged execution still use Git worktrees. If creation fails,
 the gate explains that those modes require writable Git metadata and exits 3.
 There is no archive fallback or claim of full read-only-Git execution support.
-Git commands now have a 60-second timeout; total diff size and execution cost
-remain unbounded. These changes add no runtime dependencies or networking.
+Git commands have a 60-second timeout. The source now also
+[limits collection and snapshot preparation](agent-integration.md#collection-and-preparation-limits).
+End-to-end execution cost remains unbounded. These changes add no runtime dependencies or networking.
 
 GitHub issue [#28](https://github.com/Rajveerx11/proof-of-work/issues/28) was **closed**
 when checked on 2026-11-14, contradicting this document's instruction below not to
@@ -75,7 +76,7 @@ not promises about later revisions or universal platform coverage.
 | [#29 integrity](https://github.com/Rajveerx11/proof-of-work/issues/29) | Strict high-risk policy, rename/copy/discovery analysis and executable skip-marker context | Full assertion/lexical semantics and collection-aware verification; findings remain heuristics |
 | [#30 baselines](https://github.com/Rajveerx11/proof-of-work/issues/30) | Stored scalar floor with identity; explicit frozen-base measurement records per-language values | Trusted per-suite baseline histories and configured-suite coverage |
 | [#31 JS tooling](https://github.com/Rajveerx11/proof-of-work/issues/31) | Installed tooling, matching dependency-input checks and real Jest/Vitest regression fixtures | Broader deterministic/offline-safe package-manager and workspace support |
-| [#32 budgets](https://github.com/Rajveerx11/proof-of-work/issues/32) | Bounded experimental Docker workload/capture controls | End-to-end diff, dependency-copy, local output/runtime/resource budgets and stress evidence |
+| [#32 budgets](https://github.com/Rajveerx11/proof-of-work/issues/32) | Diff, snapshot and dependency-copy limits, bounded experimental Docker workload/capture controls | End-to-end budgets, local output/runtime/resource controls and stress evidence |
 | [#33 consumer Action](https://github.com/Rajveerx11/proof-of-work/issues/33) | Composite argument/trust-boundary tests and self-dogfood | Realistic consumer-repository Action workflows and supported OS evidence |
 | [#34 attestation](https://github.com/Rajveerx11/proof-of-work/issues/34) | Local hash chain and signed head | Externally verifiable cross-machine attestation |
 | [#35 rollout](https://github.com/Rajveerx11/proof-of-work/issues/35) | Reviewed merged slices and CI evidence | Supported rollout/release acceptance and separately authorized publication |

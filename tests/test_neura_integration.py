@@ -41,7 +41,7 @@ def test_untracked_detectors_and_json_contract(repo, capsys, cheat):
 
 @pytest.mark.parametrize("phase", ["status", "patch", "untracked"])
 def test_late_git_failure_never_becomes_a_pass(repo, capsys, monkeypatch, phase):
-    original = gitdiff.subprocess.run
+    original = gitdiff._run_git
 
     def broken(argv, **kwargs):
         if ((phase == "status" and "--name-status" in argv)
@@ -50,7 +50,7 @@ def test_late_git_failure_never_becomes_a_pass(repo, capsys, monkeypatch, phase)
             return subprocess.CompletedProcess(argv, 128, b"", b"fatal: injected Git failure")
         return original(argv, **kwargs)
 
-    monkeypatch.setattr(gitdiff.subprocess, "run", broken)
+    monkeypatch.setattr(gitdiff, "_run_git", broken)
     code, data = invoke(repo, capsys, "--no-tests", "--include-untracked")
     assert code == 3 and not data["passed"]
     assert "Git failure" in data["tool_error"]
@@ -184,14 +184,14 @@ def test_explicit_sha_uses_committed_floor(repo, monkeypatch, capsys, candidate_
 def test_worktree_setup_errors_are_specific_and_distinct(repo, capsys, monkeypatch, staged, readonly):
     (repo / "tracked.py").write_text("value = 2\n")
     gitdiff._git(str(repo), "add", "tracked.py")
-    original = gitdiff.subprocess.run
+    original = gitdiff._run_git
 
     def execute(argv, **kwargs):
         if readonly and "worktree" in argv and "add" in argv:
             return subprocess.CompletedProcess(argv, 128, b"", b"Read-only file system")
         return original(argv, **kwargs)
 
-    monkeypatch.setattr(gitdiff.subprocess, "run", execute)
+    monkeypatch.setattr(gitdiff, "_run_git", execute)
     monkeypatch.setattr("proofofwork.core.runner.run_tests", lambda *a, **k:
                         TestResult(ran=True, passed=True, framework="pytest", coverage=100))
     options = ["--staged", "--coverage-policy", "test-only"] if staged else ["--measure-base-coverage"]
