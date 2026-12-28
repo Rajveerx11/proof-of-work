@@ -8,9 +8,9 @@ incremental) is a v2 concern — wire it here behind the same MutationResult sha
 from __future__ import annotations
 
 import re
-import sys
 
 from ..types import MutationResult
+from .runner import project_python
 from .sandbox import RunOutput
 from .sandbox.local import LocalSandbox
 
@@ -31,11 +31,12 @@ def run_mutation(root: str, languages: set[str]) -> MutationResult:
 
 
 def _run_mutmut(sandbox: LocalSandbox, root: str) -> MutationResult | None:
-    probe = sandbox.run([sys.executable, "-c", "import mutmut"], cwd=root, timeout=30)
+    python, env = project_python()
+    probe = sandbox.run([python, "-c", "import mutmut"], cwd=root, env=env, timeout=30)
     if probe.code != 0:
         return None  # mutmut not installed — skip silently
 
-    out = sandbox.run([sys.executable, "-m", "mutmut", "run"], cwd=root,
+    out = sandbox.run([python, "-m", "mutmut", "run"], cwd=root, env=env,
                       timeout=_MUT_TIMEOUT)
     if out.timed_out:
         return MutationResult(ran=False, tool="mutmut")

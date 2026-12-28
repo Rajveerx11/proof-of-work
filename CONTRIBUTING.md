@@ -119,6 +119,39 @@ reproducible from facts alone. PRs that let the judge influence `passed` will be
 - An automated reviewer comments on PRs; address its findings or reply with why not.
 - Write commit messages in the imperative mood ("add coverage-delta check", not "added").
 
+### Protected self-check
+
+The required `gate` job checks GitHub's proposed merge commit (`github.sha`).
+It takes the launcher and enforcement flags from the reviewed PR base SHA.
+First it installs that engine outside the merge tree using the base's locked
+dependencies. A second step runs the candidate engine. **Both must pass.**
+Each run uses the candidate's own locked environment for pytest and coverage
+via [`--test-python`](docs/agent-integration.md). The job logs the engine commit,
+candidate commit and Git tree ID. A changed checkout or incomplete verdict
+returns 3. A completed negative verdict returns 1.
+
+Locally, merge `origin/main` and commit your work before `just gate`. The recipe
+uses the local remote-tracking ref and creates fresh environments. It requires
+writable Git metadata and access to locked packages and build tooling. Only run
+it on trusted changes. Checkout comparisons around installation and execution
+can detect persistent edits and tracked file timestamp changes. They cannot prove
+every intermediate state. Build hooks and tests still run as the same OS user
+and can access host files. This is import separation, not process confinement.
+
+**Review the workflow itself.** GitHub's `pull_request` event uses the workflow
+from the proposed merge, so a PR can edit the steps that produce a check named
+`gate`. Require code-owner approval in the branch ruleset for
+`.github/workflows/`, `scripts/protected_gate.py` and the CODEOWNERS file itself,
+and dismiss stale approvals on new pushes. A base launcher edit takes effect
+only after merge. Keep candidate execution on `pull_request` with read-only
+permissions and no secrets.
+
+For initial rollout, review and land the launcher and CLI support first, then
+enable the workflow and local recipe against that base. A missing launcher
+stops the check. If the reviewed engine rejects an honest change, land the
+detector fix and regression tests separately, then merge the updated base and
+rerun both checks. There is no override in the PR.
+
 ## Reporting security issues
 
 Please do **not** open public issues for vulnerabilities — see [SECURITY.md](SECURITY.md).
