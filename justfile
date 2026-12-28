@@ -13,8 +13,8 @@ task $branch:
     set -euo pipefail
     git check-ref-format --branch "$branch" >/dev/null
     dir="$HOME/.worktrees/proof-of-work/$branch"
-    git fetch --quiet origin main
-    git worktree add --no-track -b "$branch" "$dir" origin/main
+    git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+    git worktree add --no-track -b "$branch" "$dir" refs/remotes/origin/main
     (cd "$dir" && just setup)
     echo "Ready: $dir"
 
@@ -23,37 +23,56 @@ setup:
     if command -v mise >/dev/null; then mise install; fi
     uv sync --locked --extra dev --python 3.12
 
-# Every CI check that runs on one machine, in parallel. Commit first; it must pass before a task is done.
+# Every pull request check that runs on one machine, in parallel. Commit first; it must pass before a task is done.
 [parallel]
-check: doctor lint whitespace test js package gate secrets
+check: doctor lint whitespace test js report package gate secrets
 
+# Confirm the lockfile is current and installed. If this fails, run `just setup`.
 doctor:
     uv --version
     uv python find --no-python-downloads 3.12
     uv lock --check --offline
+    uv sync --locked --extra dev --python 3.12 --check --offline
 
 lint:
     uv run --frozen --no-sync python -m ruff check .
 
 # Whitespace errors in this branch's commits and uncommitted changes
 whitespace:
-    git diff --check "$(git merge-base origin/main HEAD)"
+    git diff --check "$(git merge-base refs/remotes/origin/main HEAD)"
 
+# These run beside the gate, so they leave the shared pytest cache alone
 test:
-    uv run --frozen --no-sync python -m pytest -q
+    uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider
 
 # Real Jest and Vitest coverage. Needs Node, npm and network access.
 js:
-    uv run --frozen --no-sync python -m pytest -q integration/test_js_coverage.py
+    uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider integration/test_js_coverage.py
+
+# Render the static HTML report from the checkout
+report:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="$(mktemp -d)"
+    trap 'rm -rf "$dir"' EXIT
+    uv run --frozen --no-sync proof-of-work eval report --format html --output "$dir/report.html"
+    test -s "$dir/report.html"
 
 # Build the distributions and test the installed wheel outside the checkout
 package:
     uv build --clear
     bash .github/scripts/smoke-wheel.sh
 
-# Run Proof-of-Work on this branch. The merge base stops newer work on main looking like deletions.
+# Run Proof-of-Work on this branch against the current origin/main, whose coverage floor and policy apply
 gate:
-    uv run --frozen --no-sync proof-of-work check --base "$(git merge-base origin/main HEAD)" --measure-base-coverage
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+    if ! git merge-base --is-ancestor "$base" HEAD; then
+      echo "This branch is behind origin/main. Merge origin/main, then rerun." >&2
+      exit 1
+    fi
+    uv run --frozen --no-sync proof-of-work check --base "$base" --measure-base-coverage
 
 # Scan this branch's history and tracked or staged changes for secrets (not untracked files)
 secrets:
@@ -70,10 +89,12 @@ guard-on:
       echo "A different pre-push hook exists at $hook. Combine them by hand, or delete it and rerun." >&2
       exit 1
     fi
-    if git config core.hooksPath >/dev/null; then
-      echo "core.hooksPath is set, so git would ignore this hook. Unset it first." >&2
-      exit 1
-    fi
+    while read -r tree; do
+      if [ -d "$tree" ] && git -C "$tree" config core.hooksPath >/dev/null; then
+        echo "core.hooksPath is set in $tree, so git would ignore this hook. Unset it first." >&2
+        exit 1
+      fi
+    done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
     install -D -m 755 scripts/pre-push "$hook"
     echo "Push guard on: $hook"
 
