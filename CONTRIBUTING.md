@@ -38,8 +38,9 @@ uv run --frozen ruff check .  # use the project-pinned lint tool
 ```
 
 With [just](https://just.systems) and [gitleaks](https://github.com/gitleaks/gitleaks), or
-[mise](https://mise.jdx.dev) to install both, `just check` runs those two plus the real JavaScript tests,
-the package build, a secret scan and this project's own gate. It takes under a minute on a recent laptop.
+[mise](https://mise.jdx.dev) to install both, run `just setup` once, then `just check`. It runs those two plus
+the real JavaScript tests, the package build, a secret scan and this project's own gate, in under a minute on a
+recent laptop. It needs Linux or macOS. On Windows, use WSL or the `uv` commands above; CI covers native Windows.
 Coding agents start with [AGENTS.md](AGENTS.md).
 
 Requires Python 3.11+, [uv](https://docs.astral.sh/uv/), and Node.js 24 for the

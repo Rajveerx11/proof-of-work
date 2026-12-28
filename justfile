@@ -98,7 +98,8 @@ guard-on:
         exit 1
       fi
     done <<< "$trees"
-    install -D -m 755 scripts/pre-push "$hook"
+    mkdir -p "$(dirname "$hook")"
+    install -m 755 scripts/pre-push "$hook"
     echo "Push guard on: $hook"
 
 status:
