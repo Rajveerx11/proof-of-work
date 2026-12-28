@@ -190,7 +190,8 @@ def _git(root: Path, *args: str) -> None:
     environment["GIT_CONFIG_NOSYSTEM"] = "1"
     environment["GIT_CONFIG_GLOBAL"] = os.devnull
     result = subprocess.run(
-        ["git", "-c", "core.autocrlf=false", *args],
+        # Background maintenance would race with the comparison and removal of this repository.
+        ["git", "-c", "core.autocrlf=false", "-c", "maintenance.auto=false", *args],
         cwd=root,
         stdin=subprocess.DEVNULL,
         capture_output=True,
