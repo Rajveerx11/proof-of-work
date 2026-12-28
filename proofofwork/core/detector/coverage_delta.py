@@ -22,22 +22,37 @@ def baseline_path(root: str, *, staged: bool = False) -> str:
     return os.path.join(root, _BASELINE)
 
 
+def _committed(root: str, ref: str) -> str:
+    """Name the baseline object in a commit, or return "" when the commit has none.
+
+    Raises GitError when Git cannot say. A listing stays distinguishable from a failure. An
+    object lookup does not: it fails the same way for an absent path, a damaged object and a
+    timeout. A symlink or directory also raises: its content is not a reviewed floor.
+
+    The baseline at the repository top applies first, then one committed under `root`.
+    """
+    from ..gitdiff import GitError, _git
+    path = ".proofofwork/baseline.json"
+    for options, name in ((["--full-tree"], path), ([], "./" + path)):
+        # A linked parent hides whatever it points to, so the path below it only looks absent.
+        parent = _git(root, "ls-tree", "-z", *options, ref, "--", ".proofofwork")
+        if parent and not parent.startswith("040000 tree "):
+            raise GitError("committed .proofofwork is not a directory; "
+                           "its coverage baseline is not a regular file")
+        entry = _git(root, "ls-tree", "-z", *options, ref, "--", path)
+        if entry and not entry.startswith(("100644 blob ", "100755 blob ")):
+            raise GitError("committed coverage baseline is not a regular file")
+        if entry:
+            return f"{ref}:{name}"
+    return ""
+
+
 def baseline_exists(root: str, *, staged: bool = False,
                     base_ref: str | None = None) -> bool:
     if base_ref is not None:
-        from ..gitdiff import _git
-        try:
-            _git(root, "cat-file", "-e", f"{base_ref}:.proofofwork/baseline.json")
-            return True
-        except RuntimeError:
-            return False
-    if staged:
-        from ..gitdiff import _git
-        try:
-            _git(root, "cat-file", "-e", "HEAD:.proofofwork/baseline.json")
-            return True
-        except RuntimeError:
-            pass
+        return bool(_committed(root, base_ref))
+    if staged and _committed(root, "HEAD"):
+        return True
     return os.path.lexists(baseline_path(root, staged=staged))
 
 
@@ -53,23 +68,22 @@ def coverage_identity(tests: TestResult) -> list[str]:
 
 def read_baseline_metadata(root: str, *, staged: bool = False,
                            base_ref: str | None = None, local_only: bool = False) -> dict | None:
+    """None means absent or malformed. GitError means a committed baseline could not be read."""
+    from ..gitdiff import _git
+    ref = base_ref if base_ref is not None else "HEAD" if staged and not local_only else None
+    content = None
+    if ref is not None:
+        if name := _committed(root, ref):
+            content = _git(root, "show", name)
+        elif base_ref is not None:
+            return None
     try:
-        if base_ref is not None:
-            from ..gitdiff import _git
-            content = _git(root, "show", f"{base_ref}:.proofofwork/baseline.json")
-        elif staged and not local_only:
-            from ..gitdiff import _git
-            try:
-                content = _git(root, "show", "HEAD:.proofofwork/baseline.json")
-            except RuntimeError:
-                with open(baseline_path(root, staged=True), encoding="utf-8") as f:
-                    content = f.read()
-        else:
+        if content is None:
             with open(baseline_path(root, staged=staged), encoding="utf-8") as f:
                 content = f.read()
         data = json.loads(content)
         return data if isinstance(data, dict) else None
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
 from proofofwork import engine
-from proofofwork.core import runner
+from proofofwork.core import gitdiff, runner
+from proofofwork.core.detector.coverage_delta import baseline_exists, read_baseline_metadata
+from proofofwork.core.suites import check_coverage_policy
 from proofofwork.interfaces.cli import main
 from proofofwork.log.envelope import build_envelope
 from proofofwork.types import TestResult
@@ -434,3 +437,129 @@ def test_uv_lock_registry_source_cannot_hide_local_artifact(tmp_path):
         'source={registry="https://pypi.org/simple"}\nwheels=[{url="file:helper.whl"}]\n')
     with pytest.raises(ValueError, match='independent base provisioning'):
         engine._check_base_dependencies(str(tmp_path), str(tmp_path), {'python'})
+
+
+def _lose_baseline_object(root, base):
+    """Delete the committed baseline's object, as a damaged or partial clone would."""
+    blob = git(root, 'rev-parse', f'{base}:.proofofwork/baseline.json').strip()
+    path = root / '.git' / 'objects' / blob[:2] / blob[2:]
+    path.chmod(0o644)
+    path.unlink()
+
+
+@pytest.mark.parametrize('extra', [
+    ['--coverage-policy', 'test-only'], ['--measure-base-coverage'], [], ['--staged'],
+])
+def test_unreadable_trusted_baseline_never_counts_as_absent(tmp_path, capsys, extra):
+    base = repo(tmp_path, payload(100))
+    _lose_baseline_object(tmp_path, base)
+    code = main(['check', '--root', str(tmp_path), '--base', base, '--json', *extra])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3, verdict['reasons']
+    assert not verdict['passed'] and verdict['tool_error']
+    assert 'coverage-baseline-error' in {finding['rule'] for finding in verdict['findings']}
+    assert not verdict['tests']['ran']
+
+
+@pytest.mark.parametrize('failing', ['ls-tree', 'show'])
+def test_git_timeout_reading_baseline_blocks_test_only(monkeypatch, tmp_path, capsys, failing):
+    base = repo(tmp_path, payload(100))
+    real = gitdiff._git
+
+    def flaky(root, *args):
+        if args[0] in (failing, 'cat-file') and any('baseline.json' in arg for arg in args):
+            raise gitdiff.GitError('git command exceeded 60 seconds')
+        return real(root, *args)
+
+    monkeypatch.setattr(gitdiff, '_git', flaky)
+    code = main(['check', '--root', str(tmp_path), '--base', base, '--json',
+                 '--coverage-policy', 'test-only'])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3 and not verdict['passed']
+    assert 'exceeded 60 seconds' in verdict['tool_error']
+
+
+def test_absent_baseline_is_still_recognized(tmp_path):
+    base = repo(tmp_path)
+    assert baseline_exists(str(tmp_path), base_ref=base) is False
+    assert read_baseline_metadata(str(tmp_path), base_ref=base) is None
+
+
+def _commit_baseline_entry(root, mode, path='.proofofwork/baseline.json'):
+    """Commit an index entry directly, so a symlink needs no operating system support."""
+    source = root.parent / 'floor.json'
+    source.write_text(json.dumps(payload(0)))
+    blob = git(root, 'hash-object', '-w', str(source)).strip()
+    git(root, 'update-index', '--add', '--cacheinfo', f'{mode},{blob},{path}')
+    git(root, 'commit', '-qm', 'unusual baseline')
+    (root / 'app.py').write_text('value = 3\n')
+    git(root, 'add', 'app.py')
+    return git(root, 'rev-parse', 'HEAD').strip()
+
+
+@pytest.mark.parametrize('mode, path', [
+    ('120000', '.proofofwork/baseline.json'),
+    ('100644', '.proofofwork/baseline.json/floor.json'),
+    ('120000', '.proofofwork'),
+], ids=['symlink', 'directory', 'symlinked-parent'])
+@pytest.mark.parametrize('extra', [[], ['--staged'], ['--coverage-policy', 'test-only']])
+def test_baseline_must_be_a_regular_committed_file(tmp_path, capsys, mode, path, extra):
+    root = tmp_path / 'project'
+    root.mkdir()
+    repo(root)
+    base = _commit_baseline_entry(root, mode, path)
+    code = main(['check', '--root', str(root), '--base', base, '--json', *extra])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3 and not verdict['passed'], verdict['reasons']
+    assert 'not a regular file' in verdict['tool_error']
+    assert not verdict['tests']['ran']
+
+
+@pytest.mark.parametrize('scenario', ['suite-base', 'staged-head'])
+def test_configured_suites_find_the_baseline_from_a_nested_root(tmp_path, scenario):
+    reviewed = repo(tmp_path, payload(100)).strip()
+    nested = tmp_path / 'service'
+    nested.mkdir()
+    if scenario == 'suite-base':
+        git(tmp_path, 'rm', '-q', '--cached', '.proofofwork/baseline.json')
+        git(tmp_path, 'commit', '-qm', 'without baseline')
+        other = git(tmp_path, 'rev-parse', 'HEAD').strip()
+        options = {'commit': reviewed, 'base_ref': other, 'staged': False}
+    else:
+        empty = subprocess.run(['git', 'mktree'], cwd=tmp_path, input='', check=True,
+                               capture_output=True, text=True).stdout.strip()
+        other = git(tmp_path, 'commit-tree', empty, '-m', 'empty').strip()
+        options = {'commit': other, 'base_ref': other, 'staged': True}
+    with pytest.raises(ValueError, match='trusted coverage baseline exists'):
+        check_coverage_policy(str(nested), update_baseline=False, **options)
+
+
+def _nested_floor(root, coverage):
+    """A baseline committed only under service/, where `--root service` would write it."""
+    repo(root)
+    put(root / 'service/.proofofwork/baseline.json', payload(coverage))
+    git(root, 'add', '-f', 'service/.proofofwork/baseline.json')
+    git(root, 'commit', '-qm', 'nested baseline')
+    return git(root, 'rev-parse', 'HEAD')
+
+
+@pytest.mark.parametrize('staged', [False, True])
+def test_configured_suites_respect_a_baseline_committed_under_the_root(tmp_path, staged):
+    base = _nested_floor(tmp_path, 100)
+    (tmp_path / 'service/.proofofwork/baseline.json').unlink()
+    with pytest.raises(ValueError, match='trusted coverage baseline exists'):
+        check_coverage_policy(str(tmp_path / 'service'), base, base_ref=base, staged=staged,
+                              update_baseline=False)
+
+
+def test_committed_floor_is_read_from_the_root_or_the_repository_top(tmp_path):
+    base = _nested_floor(tmp_path, 100)
+    nested = str(tmp_path / 'service')
+    assert baseline_exists(nested, base_ref=base)
+    assert read_baseline_metadata(nested, base_ref=base)['coverage'] == 100
+    assert not baseline_exists(str(tmp_path), base_ref=base)
+    put(tmp_path / '.proofofwork/baseline.json', payload(80))
+    git(tmp_path, 'add', '-f', '.proofofwork/baseline.json')
+    git(tmp_path, 'commit', '-qm', 'top baseline')
+    both = git(tmp_path, 'rev-parse', 'HEAD')
+    assert read_baseline_metadata(nested, base_ref=both)['coverage'] == 80
