@@ -186,3 +186,36 @@ def test_only_built_in_runs_use_the_selected_python(tmp_path):
     finally:
         runner.test_python.reset(token)
     assert runner.project_python() == (sys.executable, {})
+
+
+def test_workflow_runs_the_reviewed_engine_and_then_the_candidates_own():
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/self-check.yml").read_text())
+    assert workflow["permissions"] == {"contents": "read"}
+    steps = workflow["jobs"]["gate"]["steps"]
+    assert not any("continue-on-error" in step or "if" in step for step in steps)
+    prepare = next(step["run"] for step in steps if step.get("id") == "reviewed")
+    assert 'git worktree add --detach "$RUNNER_TEMP/reviewed" "$PR_BASE_SHA"' in prepare
+    assert "exit 3" in prepare
+    commands = [step.get("run", "") for step in steps]
+    reviewed = f'-I -S "$RUNNER_TEMP/reviewed/{SCRIPT.as_posix()}" protected "$PR_BASE_SHA" "$GITHUB_SHA"'
+    protected, = (i for i, command in enumerate(commands) if command.endswith(reviewed) and "\n" not in command.strip())
+    own, = (i for i, command in enumerate(commands)
+            if command == 'uv run --frozen proof-of-work check --base "$PR_BASE_SHA" --measure-base-coverage')
+    assert protected < own
+
+
+def test_local_gate_leaves_nothing_in_the_repository():
+    recipe = (ROOT / "justfile").read_text(encoding="utf-8").split("\ngate:\n")[1].split("\n\n")[0]
+    # The clean-up is set before anything can fail, and removes the only thing the recipe creates.
+    created, cleanup, clone = (recipe.index(text) for text in ("mktemp -d", "trap 'rm -rf \"$dir\"' EXIT", "git clone"))
+    assert created < cleanup < clone
+    assert "worktree add" not in recipe and recipe.count("trap ") == 1
+    # A failed setup is missing evidence, and the worse of the two results counts.
+    steps = ("rev-parse", "mktemp", "git clone", "checkout --quiet", "uv python find")
+    setup = [line for line in recipe.splitlines() if any(step in line for step in steps)]
+    assert len(setup) == 6 and all(line.endswith("|| exit 3") for line in setup)
+    assert recipe.rstrip().endswith('exit "$((protected > candidate ? protected : candidate))"')
+    for mode in ("protected", "candidate"):
+        assert f'"$launcher" {mode} "$base" "$head" || {mode}=$?' in recipe
