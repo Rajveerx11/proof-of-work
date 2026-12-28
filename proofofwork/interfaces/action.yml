@@ -1,6 +1,18 @@
 name: "Proof-of-Work"
 description: "Re-check an AI agent's work against facts: real tests, diff tampering, coverage."
 inputs:
+  working-directory:
+    description: "The project to check, when it is not the repository's top directory."
+    required: false
+    default: "."
+  python:
+    description: "The Python that has the project's test dependencies, for example .venv/bin/python. Relative to working-directory."
+    required: false
+    default: "python"
+  base:
+    description: "Full ID of the reviewed base commit. Needed only for events other than pull_request, merge_group and push."
+    required: false
+    default: ""
   mutation:
     description: "Also run mutation testing (slower)."
     required: false
@@ -17,31 +29,55 @@ inputs:
     description: "strict (default), or advisory; advisory is not a human approval."
     required: false
     default: "strict"
+outputs:
+  exit-code:
+    description: "0 passed, 1 failed the check, 3 evidence missing. Set when the gate or its input checks ran."
+    value: ${{ steps.gate.outputs.exit-code }}
 runs:
   using: "composite"
   steps:
-    - uses: actions/setup-python@v5
+    # The gate gets its own environment. The project's tests run in the project's.
+    - uses: actions/setup-python@v7
+      id: python
       with:
-        python-version: "3.11"
+        python-version: "3.12"
+        update-environment: false
     - name: Install proof-of-work
+      id: install
       shell: bash
       env:
         ACTION_ROOT: ${{ github.action_path }}/../..
-      run: python -m pip install "$ACTION_ROOT"
+        GATE_PYTHON: ${{ steps.python.outputs.python-path }}
+      run: |
+        directory=$(mktemp -d "${RUNNER_TEMP//\\//}/proof-of-work-XXXXXX")
+        "$GATE_PYTHON" -I -m venv "$directory"
+        scripts="$directory/bin"
+        if [[ -d "$directory/Scripts" ]]; then scripts="$directory/Scripts"; fi
+        "$scripts/python" -I -m pip install --quiet --disable-pip-version-check "$ACTION_ROOT"
+        echo "python=$scripts/python" >> "$GITHUB_OUTPUT"
     - name: Run gate
+      id: gate
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
+        GATE: ${{ steps.install.outputs.python }}
+        PROJECT_PYTHON: ${{ inputs.python }}
+        BASE: ${{ inputs.base }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         PUSH_BASE_SHA: ${{ github.event.before }}
         MUTATION: ${{ inputs.mutation }}
         COVERAGE_POLICY: ${{ inputs.coverage-policy }}
         MEASURE_BASE_COVERAGE: ${{ inputs.measure-base-coverage }}
         INTEGRITY_POLICY: ${{ inputs.integrity-policy }}
       run: |
-        case "$GITHUB_EVENT_NAME" in
+        trap 'echo "exit-code=$?" >> "${GITHUB_OUTPUT:-/dev/null}"' EXIT
+        case "${BASE:+input}$GITHUB_EVENT_NAME" in
+          input*) base="$BASE" ;;
           pull_request) base="$PR_BASE_SHA" ;;
+          merge_group) base="$QUEUE_BASE_SHA" ;;
           push) base="$PUSH_BASE_SHA" ;;
-          *) echo "Unsupported event: $GITHUB_EVENT_NAME" >&2; exit 1 ;;
+          *) echo "Unsupported event: $GITHUB_EVENT_NAME. Set the base input" >&2; exit 1 ;;
         esac
         if [[ ! "$base" =~ ^[0-9a-fA-F]{40}$ ]] || [[ "$base" =~ ^0+$ ]]; then
           echo "Missing or invalid base commit for $GITHUB_EVENT_NAME" >&2
@@ -71,5 +107,13 @@ runs:
         flags=()
         case "${MEASURE_BASE_COVERAGE:-false}" in true) flags+=(--measure-base-coverage) ;; false) ;; *) echo "Invalid base measurement input" >&2; exit 1 ;; esac
         case "$MUTATION" in true) flags+=(--mutation) ;; false) ;; *) echo "Invalid mutation input" >&2; exit 1 ;; esac
-        proof-of-work check --base "$base" --coverage-policy "$COVERAGE_POLICY" \
+        # Ask Python for its path: the name can be a shim, or lack .exe on Windows.
+        if test_python=$("$PROJECT_PYTHON" -I -c 'import sys; sys.stdout.write(sys.executable)'); then
+          flags+=(--test-python "$test_python")
+        elif [[ "$PROJECT_PYTHON" != python ]]; then
+          echo "Cannot run the Python in the python input: $PROJECT_PYTHON" >&2
+          exit 3
+        fi
+        # -I keeps modules of the checked project, such as sitecustomize.py, out of the gate.
+        "$GATE" -I -m proofofwork check --base "$base" --coverage-policy "$COVERAGE_POLICY" \
           --integrity-policy "$INTEGRITY_POLICY" "${flags[@]}"

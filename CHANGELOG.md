@@ -10,6 +10,13 @@ the installed Git commit as well as the package version.
 
 ### Added
 
+- The GitHub Action installs the gate in its own environment and runs the tests with the project's
+  Python (`python` input, 3.9 or later). It also accepts `merge_group` events, a `base` and a
+  `working-directory` input, and reports the exit code as an output. Before, it installed
+  the gate into a fresh Python 3.11 without the project's dependencies. CI now runs the Action on
+  separate Python and Jest projects, on Linux and Windows.
+- Jest and Vitest run directly from `node_modules`, also when a parent directory in the repository
+  has it. The `test` script decides which one, and naming both is missing evidence. Nothing is downloaded, and a missing runner is reported as missing evidence (exit 3).
 - A public benchmark of 48 cheating and 32 honest changes, with a scorer that credits only the
   intended reason. CI fails when any case gets worse. See [benchmark](benchmark/README.md).
 - `check --time-budget SECONDS` sets a shared deadline from collection through

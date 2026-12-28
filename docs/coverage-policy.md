@@ -53,12 +53,21 @@ production or malformed/empty/inconsistent/non-finite reports yield no coverage.
 
 Runner-owned pytest hooks require an actual non-skipped test call and reject
 collection-only configuration. Zero-exit help/collection/empty runs are not passes.
-JS uses installed tooling via `npx --no-install`, explicit `json-summary` reporters
+JS runs the installed Jest or Vitest from `node_modules` with Node, explicit `json-summary` reporters
 and fresh private absolute coverage/execution paths, never root `coverage/` artifacts.
 Positive completed-test counts, `success=true`, zero failed tests/suites and a
 successful non-timed-out command are all needed for a JS pass. A configured Jest
 `testFailureExitCode:0` cannot excuse failure JSON. Failed command output cannot supply
 an accepted coverage measurement. Unsupported reporter shapes fail closed.
+
+The `test` script in `package.json` decides which runner starts and with which `--config`, `--root` or
+`--env`. The gate reads the script, it never runs it. It follows `&&` and `;`, `npm run`, `pnpm`, `yarn`, `bun` and
+`node --run`, `run-s`, `run-p`, `npm-run-all`, `concurrently`, `start-server-and-test`, `cd <folder>` and `sh -c`.
+When it is not certain which suite the script runs, the check returns 3, because measuring another suite could
+hide a failure. That is the case for a script that is missing or calls itself, two different configurations,
+placeholders such as `{@}`, patterns other than one `*`, an option that a package manager keeps for itself, and
+`cd -` or a variable. Commands for other packages (`-w web`, `pnpm -r`) are not evidence for this one. Name the
+suites in a [configured suite](configured-suites.md) instead.
 
 This prevents accidental/stale artifact reuse, not forged evidence from hostile native
 code. Dependencies, tests, plugins, configuration, PATH and launcher remain trusted;
@@ -188,7 +197,7 @@ fixtures without declared dependency manifests. Supported metadata includes PEP6
 project/optional dependencies, PEP735 groups and registry build requirements. Group
 includes are validated recursively; local helpers and missing/cyclic/ambiguous
 includes fail closed. Lock sources must be HTTPS registries or the project's own
-root editable package; referenced lock artifacts must use HTTPS. Other editable,
+root package (`editable` or `virtual`); referenced lock artifacts must use HTTPS. Other editable,
 directory, path or local artifact entries require independent base provisioning.
 Requirements files, nested manifests, standalone `uv.toml`, custom manager settings,
 in-tree build backends and dynamic dependency declarations are unsupported in this

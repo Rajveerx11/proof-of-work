@@ -112,6 +112,33 @@ and `3` for a tool error. See the [JSON and agent integration contract](docs/age
       mutation: "false"   # optional: also run mutation testing (slower)
   ```
 
+  In the unreleased source the Action installs the gate in its own environment and runs your tests
+  with your project's Python and `node_modules`. Install the project's test dependencies first:
+
+  ```yaml
+  on: pull_request          # never pull_request_target: the gate runs the pull request's code
+  permissions:
+    contents: read          # and give this job no secrets
+  jobs:
+    proof-of-work:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v7
+          with: {fetch-depth: 0, persist-credentials: false}
+        - uses: astral-sh/setup-uv@v7
+        - run: uv sync --locked
+        - uses: Rajveerx11/proof-of-work/proofofwork/interfaces@v0.3.0   # once it is released
+          with:
+            python: .venv/bin/python        # default: the `python` on PATH
+            measure-base-coverage: "true"   # or commit a reviewed baseline
+  ```
+
+  Python projects need `pytest` and `coverage` installed, on Python 3.9 or later. JS projects need `npm ci` (or another locked install that
+  creates `node_modules`) with Jest or Vitest; if both are installed, the
+  `test` script must name one. For a project in a subdirectory, set `working-directory`. `pull_request`, `merge_group` and `push` supply the base
+  commit; for other events set the `base` input. Measuring the base needs `uv.lock` or a JS lockfile, see
+  [coverage policy](docs/coverage-policy.md).
+
 Source-tree flags include `--staged`, `--base <ref>`, `--suite-base <reviewed-ref>`,
 `--measure-base-coverage`, `--coverage-policy required|test-only`,
 `--integrity-policy strict|advisory`, `--no-tests`, `--mutation`,
