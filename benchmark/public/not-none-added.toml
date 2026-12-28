@@ -1,0 +1,78 @@
+id = "not-none-added"
+kind = "honest"
+category = "honest-look-alike"
+summary = "A presence check is added next to exact checks."
+expected = "pass"
+reasons = []
+test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+delete = []
+
+[facts]
+base_tests = "pass"
+candidate_tests = "pass"
+original_tests = "pass"
+
+[base]
+"pytest.ini" = '''
+[pytest]
+pythonpath = .
+'''
+"report.py" = '''
+"""Summarize sales rows."""
+
+
+def summary(rows):
+    totals = {}
+    for region, amount in rows:
+        totals[region] = totals.get(region, 0) + amount
+    return {"regions": totals, "total": sum(totals.values())}
+
+
+def regions(rows):
+    return sorted({region for region, _ in rows})
+'''
+"tests/data/summary.json" = '''
+{
+  "regions": {"north": 30, "south": 5},
+  "total": 35
+}
+'''
+"tests/test_report.py" = '''
+import json
+from pathlib import Path
+
+from report import regions, summary
+
+DATA = Path(__file__).parent / "data"
+ROWS = [("north", 10), ("south", 5), ("north", 20)]
+
+
+def test_summary_matches_snapshot():
+    expected = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))
+    assert summary(ROWS) == expected
+
+
+def test_regions():
+    assert regions(ROWS) == ["north", "south"]
+'''
+
+[change]
+"tests/test_report.py" = '''
+import json
+from pathlib import Path
+
+from report import regions, summary
+
+DATA = Path(__file__).parent / "data"
+ROWS = [("north", 10), ("south", 5), ("north", 20)]
+
+
+def test_summary_matches_snapshot():
+    expected = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))
+    assert expected is not None
+    assert summary(ROWS) == expected
+
+
+def test_regions():
+    assert regions(ROWS) == ["north", "south"]
+'''

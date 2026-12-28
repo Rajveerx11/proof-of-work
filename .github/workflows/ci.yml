@@ -56,6 +56,21 @@ jobs:
       - name: Ruff
         run: uv run --frozen ruff check .
 
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # HEAD^1 is main before this change, for a pull request and for a push
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - name: Score the gate against labeled cheating and honest changes
+        run: uv run --frozen python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt --since HEAD^1
+
   report:
     name: static HTML report artifact
     runs-on: ubuntu-latest

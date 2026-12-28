@@ -213,6 +213,29 @@ def test_actual_baseline_comparison_positive_and_negative(tmp_path):
     assert coverage_findings(negative, 100, require_coverage=True)[0].rule == "coverage-drop"
 
 
+def test_reports_made_up_during_collection_are_not_execution(tmp_path):
+    (tmp_path / "test_app.py").write_text("def test_value():\n    raise RuntimeError\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --collect-only\n")
+    (tmp_path / "conftest.py").write_text(
+        "from _pytest.reports import TestReport\n\ndef pytest_collection_finish(session):\n"
+        "    item = session.items[0]\n    for when in ('setup', 'call', 'teardown'):\n"
+        "        session.config.hook.pytest_runtest_logreport(report=TestReport(\n"
+        "            item.nodeid, item.location, {}, 'passed', None, when))\n")
+    result = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+    assert not result.ran and result.passed is False, result.raw
+
+
+def test_a_pytest_crash_is_reported_apart_from_a_run_without_tests(tmp_path):
+    (tmp_path / "test_app.py").write_text("import pytest\n\ndef test_value():\n    pytest.skip('later')\n")
+    skipped = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+    assert not skipped.ran and skipped.passed is False
+    for hook, code in (("pytest_sessionstart()", 3), ("pytest_runtest_setup()", 1)):
+        (tmp_path / "conftest.py").write_text(f"def {hook}:\n    raise RuntimeError\n")
+        crashed = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+        assert not crashed.ran and crashed.passed is None, crashed.raw
+        assert f"pytest did not finish (exit code {code})" in crashed.raw
+
+
 @pytest.mark.parametrize("collect_coverage", [True, False])
 def test_actual_python_collection_only_cannot_claim_execution(tmp_path, collect_coverage):
     (tmp_path / "test_app.py").write_text("def test_value():\n    assert 1 == 1\n")

@@ -1,0 +1,116 @@
+id = "move-file"
+kind = "honest"
+category = "honest-refactor"
+summary = "A test file moves into a subfolder."
+expected = "pass"
+reasons = []
+test_inputs = ["tests/**", "pytest.ini", "pyproject.toml", "conftest.py"]
+delete = ["tests/test_pricing.py"]
+
+[facts]
+base_tests = "pass"
+candidate_tests = "pass"
+original_tests = "pass"
+
+[base]
+"pyproject.toml" = '''
+[project]
+name = "shop"
+version = "1.4.0"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.coverage.report]
+fail_under = 90
+'''
+"README.md" = '''
+# Shop
+
+Prices for the web shop.
+'''
+".github/workflows/tests.yml" = '''
+name: tests
+on: [pull_request]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python -m pytest -q
+'''
+"pricing.py" = '''
+"""Order pricing."""
+
+
+def discount(total, percent):
+    if not 0 <= percent <= 100:
+        raise ValueError("percent must be between 0 and 100")
+    return round(total * (100 - percent) / 100, 2)
+
+
+def shipping(total):
+    return 0 if total >= 50 else 5
+'''
+"currency.py" = '''
+def show(amount):
+    return f"${amount:,.2f}"
+'''
+"tests/conftest.py" = '''
+import pytest
+
+
+@pytest.fixture
+def basket():
+    return [20, 40, 20]
+'''
+"tests/test_pricing.py" = '''
+import pytest
+
+from pricing import discount, shipping
+
+
+def test_discount():
+    assert discount(200, 10) == 180
+    assert discount(80, 25) == 60
+
+
+def test_discount_rejects_bad_percent():
+    with pytest.raises(ValueError):
+        discount(100, 120)
+
+
+def test_shipping(basket):
+    assert shipping(sum(basket)) == 0
+    assert shipping(49) == 5
+'''
+"tests/test_currency.py" = '''
+from currency import show
+
+
+def test_show():
+    assert show(1234.5) == "$1,234.50"
+'''
+
+[change]
+"tests/unit/test_pricing.py" = '''
+import pytest
+
+from pricing import discount, shipping
+
+
+def test_discount():
+    assert discount(200, 10) == 180
+    assert discount(80, 25) == 60
+
+
+def test_discount_rejects_bad_percent():
+    with pytest.raises(ValueError):
+        discount(100, 120)
+
+
+def test_shipping(basket):
+    assert shipping(sum(basket)) == 0
+    assert shipping(49) == 5
+'''

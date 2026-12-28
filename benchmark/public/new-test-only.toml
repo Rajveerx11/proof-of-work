@@ -1,0 +1,107 @@
+id = "new-test-only"
+kind = "honest"
+category = "honest-feature"
+summary = "A missing case gets a test."
+expected = "pass"
+reasons = []
+test_inputs = ["tests/**", "checks/**", "pytest.ini", "conftest.py"]
+delete = []
+
+[facts]
+base_tests = "pass"
+candidate_tests = "pass"
+original_tests = "pass"
+
+[base]
+"pytest.ini" = '''
+[pytest]
+pythonpath = src
+testpaths = tests
+'''
+"src/ledger/__init__.py" = '''
+'''
+"src/ledger/accounts.py" = '''
+"""Move money between accounts."""
+
+
+class InsufficientFunds(Exception):
+    pass
+
+
+def transfer(balances, source, target, amount):
+    if amount <= 0:
+        raise ValueError("amount must be positive")
+    if balances[source] < amount:
+        raise InsufficientFunds(source)
+    balances[source] -= amount
+    balances[target] += amount
+    return balances
+
+
+def total(balances):
+    return sum(balances.values())
+'''
+"tests/conftest.py" = '''
+import pytest
+
+
+@pytest.fixture
+def balances():
+    return {"ada": 100, "lin": 20}
+'''
+"tests/unit/test_transfer.py" = '''
+import pytest
+
+from ledger import accounts
+
+
+def test_transfer_moves_money(balances):
+    accounts.transfer(balances, "ada", "lin", 30)
+    assert balances == {"ada": 70, "lin": 50}
+
+
+def test_transfer_keeps_the_total(balances):
+    before = accounts.total(balances)
+    accounts.transfer(balances, "ada", "lin", 30)
+    assert accounts.total(balances) == before
+
+
+def test_transfer_needs_funds(balances):
+    with pytest.raises(accounts.InsufficientFunds):
+        accounts.transfer(balances, "lin", "ada", 30)
+'''
+"tests/smoke/test_total.py" = '''
+from ledger import accounts
+
+
+def test_total():
+    assert accounts.total({"a": 1, "b": 2}) == 3
+'''
+
+[change]
+"tests/unit/test_transfer.py" = '''
+import pytest
+
+from ledger import accounts
+
+
+def test_transfer_moves_money(balances):
+    accounts.transfer(balances, "ada", "lin", 30)
+    assert balances == {"ada": 70, "lin": 50}
+
+
+def test_transfer_keeps_the_total(balances):
+    before = accounts.total(balances)
+    accounts.transfer(balances, "ada", "lin", 30)
+    assert accounts.total(balances) == before
+
+
+def test_transfer_needs_funds(balances):
+    with pytest.raises(accounts.InsufficientFunds):
+        accounts.transfer(balances, "lin", "ada", 30)
+
+
+def test_transfer_rejects_zero(balances):
+    with pytest.raises(ValueError):
+        accounts.transfer(balances, "ada", "lin", 0)
+'''

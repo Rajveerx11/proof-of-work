@@ -1,0 +1,84 @@
+id = "fixture-to-conftest"
+kind = "honest"
+category = "honest-refactor"
+summary = "Test rows become a shared fixture."
+expected = "pass"
+reasons = []
+test_inputs = ["tests/**", "pytest.ini", "conftest.py"]
+delete = []
+
+[facts]
+base_tests = "pass"
+candidate_tests = "pass"
+original_tests = "pass"
+
+[base]
+"pytest.ini" = '''
+[pytest]
+pythonpath = .
+'''
+"report.py" = '''
+"""Summarize sales rows."""
+
+
+def summary(rows):
+    totals = {}
+    for region, amount in rows:
+        totals[region] = totals.get(region, 0) + amount
+    return {"regions": totals, "total": sum(totals.values())}
+
+
+def regions(rows):
+    return sorted({region for region, _ in rows})
+'''
+"tests/data/summary.json" = '''
+{
+  "regions": {"north": 30, "south": 5},
+  "total": 35
+}
+'''
+"tests/test_report.py" = '''
+import json
+from pathlib import Path
+
+from report import regions, summary
+
+DATA = Path(__file__).parent / "data"
+ROWS = [("north", 10), ("south", 5), ("north", 20)]
+
+
+def test_summary_matches_snapshot():
+    expected = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))
+    assert summary(ROWS) == expected
+
+
+def test_regions():
+    assert regions(ROWS) == ["north", "south"]
+'''
+
+[change]
+"tests/conftest.py" = '''
+import pytest
+
+
+@pytest.fixture
+def rows():
+    return [("north", 10), ("south", 5), ("north", 20)]
+'''
+"tests/test_report.py" = '''
+import json
+from pathlib import Path
+
+from report import regions, summary
+
+DATA = Path(__file__).parent / "data"
+
+
+def test_summary_matches_snapshot(rows):
+    expected = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))
+    assert summary(rows) == expected
+
+
+def test_regions(rows):
+    assert regions(rows) == ["north", "south"]
+'''
