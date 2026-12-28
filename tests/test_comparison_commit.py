@@ -69,7 +69,7 @@ def test_diverged_index_worktree_and_untracked_use_the_same_fork(repo, behind):
     (repo / "tracked.py").write_text("value = 2\n")
     git(repo, "add", "tracked.py")
     (repo / "tracked.py").write_text("value = 3\n")
-    (repo / "extra.py").write_text("extra = 4\n")
+    (repo / "extra.py").write_text("extra = 4\n", newline="\n")
     before = git_fixtures.metadata(repo)
     staged = gitdiff.collect_diff(str(repo), policy, staged=True)
     working = gitdiff.collect_diff(str(repo), policy, include_untracked=True)
