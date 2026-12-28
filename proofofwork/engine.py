@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .core import budget
 from .core.budget import BudgetExceeded
-from .core.gitdiff import _Budget, _reparse, git_budget, regular_chunks
+from .core.gitdiff import SNAPSHOT_PREFIX, _Budget, _reparse, git_budget, regular_chunks
 from .core.sandbox import RequiredCommands, SandboxError
 from .types import Diff, Finding, MutationResult, Severity, TestResult, Verdict
 
@@ -816,7 +816,7 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
     """Share preparation limits across checkout, validation and installed packages."""
     from .core.gitdiff import _git
 
-    with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
+    with tempfile.TemporaryDirectory(prefix=SNAPSHOT_PREFIX) as directory:
         snapshot = os.path.join(directory, "tree")
         created = False
         try:

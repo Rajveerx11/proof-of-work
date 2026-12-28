@@ -1,6 +1,7 @@
 """Trusted-local subprocess executor, NOT a security sandbox.
 
-Commands inherit host environment and can access host files and network. Keep this
+Commands inherit the host environment, except for the variables Git sets for hooks, and can access
+host files and network. Keep this
 backend for reviewed code only; snapshot fidelity does not provide containment.
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ import time
 from contextlib import contextmanager
 
 from .. import budget
+from ..gitdiff import without_repository
 from . import RunOutput, SandboxError
 from ._windows import _WindowsJob, _wrapper_python_executable
 
@@ -106,7 +108,7 @@ class LocalSandbox:
         job = None
         readers = []
         timed_out = False
-        process = subprocess.Popen(cmd, cwd=cwd, env={**os.environ, **(env or {})},
+        process = subprocess.Popen(cmd, cwd=cwd, env={**without_repository(), **(env or {})},
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
         try:
             if os.name == "nt":

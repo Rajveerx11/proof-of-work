@@ -29,6 +29,13 @@ _MAX_BYTES = 32 * 1024 * 1024
 _MAX_LINES = 1_000_000
 _MAX_FILES = 25_000
 _MAX_COMPARISONS = 4_000_000
+SNAPSHOT_PREFIX = "proofofwork-snapshot-"
+# Git exports these to hooks. They point at the caller's repository, whatever directory a command runs in.
+_REPOSITORY_VARIABLES = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_INTERNAL_SUPER_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE"})
+_READS_INDEX = frozenset({"diff", "ls-files", "checkout-index", "check-attr"})
 _FULL_CONTEXT = "--unified=2147483647"
 
 _TEST_DIR_MARKERS = ("/tests/", "/test/", "/__tests__/")
@@ -121,7 +128,21 @@ def git_budget(seconds):
         _active.reset(token)
 
 
-def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL):
+def without_repository() -> dict[str, str]:
+    """The environment for a command that must find its own repository, such as the project's tests."""
+    return {name: value for name, value in os.environ.items() if name not in _REPOSITORY_VARIABLES}
+
+
+def _git_environment(cwd: str, command: str) -> dict[str, str]:
+    env = {**without_repository(), "LC_ALL": "C"}
+    # `git commit -a` and `git commit <path>` run the hook with a temporary index that holds the commit.
+    index = os.environ.get("GIT_INDEX_FILE")
+    if index and command in _READS_INDEX and SNAPSHOT_PREFIX not in cwd:
+        env["GIT_INDEX_FILE"] = os.path.abspath(index)
+    return env
+
+
+def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL, env=None):
     """Drain both pipes on Windows as well as POSIX. Never wait for EOF on overflow."""
     done = queue.SimpleQueue()
     stdout, stderr = bytearray(), bytearray()
@@ -142,7 +163,7 @@ def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL):
             done.put(None)
 
     process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               stdin=stdin, bufsize=0, env={**os.environ, "LC_ALL": "C"})
+                               stdin=stdin, bufsize=0, env=env)
     try:
         for pipe, output in ((process.stdout, stdout), (process.stderr, stderr)):
             threading.Thread(target=read, args=(pipe, output), daemon=True).start()
@@ -201,6 +222,7 @@ def _git_with_input(root: str, data: str | None, *args: str) -> str:
             cp = _run_git(
                 ["git", "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", *args],
                 cwd=root, timeout=timeout, budget=phase, stdin=stdin,
+                env=_git_environment(str(root), next((arg for arg in args if not arg.startswith("-")), "")),
             )
             check_budget.remaining(float("inf"), cleanup=cleanup)
     except check_budget.BudgetExceeded:

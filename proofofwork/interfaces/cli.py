@@ -49,9 +49,15 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_install_hook(args: argparse.Namespace) -> int:
+    import sys
+
     from . import precommit
 
-    print(precommit.install(args.root))
+    try:
+        print(precommit.install(args.root))
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"install-hook: {exc}", file=sys.stderr)
+        return 3
     return 0
 
 

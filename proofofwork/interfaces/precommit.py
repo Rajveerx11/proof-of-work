@@ -2,7 +2,10 @@
 blocks the commit on a nonzero exit."""
 from __future__ import annotations
 
-import os
+from itertools import count
+from pathlib import Path
+
+from ..core.gitdiff import _git
 
 HOOK_BODY = """#!/bin/sh
 # Proof-of-Work pre-commit gate — blocks the commit if the work doesn't check out.
@@ -11,16 +14,24 @@ exec proof-of-work check --staged
 
 
 def install(root: str = ".") -> str:
-    """Write .git/hooks/pre-commit; back up any existing hook first. Returns the path."""
-    hooks_dir = os.path.join(os.path.abspath(root), ".git", "hooks")
-    if not os.path.isdir(hooks_dir):
-        raise FileNotFoundError(f"no git hooks dir at {hooks_dir} — is {root} a git repo?")
+    """Write the pre-commit hook where Git looks for it; back up another hook first. Returns the path."""
+    base = Path(root).resolve()
 
-    path = os.path.join(hooks_dir, "pre-commit")
-    if os.path.exists(path):
-        os.replace(path, path + ".bak")  # don't clobber an existing hook silently
+    def ask(option: str) -> Path:
+        return (base / _git(str(base), "rev-parse", option).rstrip("\r\n")).resolve()
 
-    with open(path, "w", newline="\n", encoding="utf-8") as f:
-        f.write(HOOK_BODY)
-    os.chmod(path, 0o755)
-    return path
+    # Linked worktrees share the hooks of the main one, and core.hooksPath can move them.
+    hooks = (base / _git(str(base), "rev-parse", "--git-path", "hooks").rstrip("\r\n")).resolve()
+    if not any(hooks.is_relative_to(owned) for owned in (ask("--git-common-dir"), ask("--show-toplevel"))):
+        raise ValueError(f"core.hooksPath points to {hooks}, outside this repository, so other repositories may "
+                         "use it. Add `proof-of-work check --staged` to a hook there yourself")
+    path = hooks / "pre-commit"
+    if path.is_file() and path.read_bytes() == HOOK_BODY.encode():
+        return str(path)
+    hooks.mkdir(parents=True, exist_ok=True)
+    if path.exists() or path.is_symlink():  # keep every earlier hook
+        names = (path.with_name("pre-commit.bak" + (f".{n}" if n else "")) for n in count())
+        path.rename(next(name for name in names if not (name.exists() or name.is_symlink())))
+    path.write_text(HOOK_BODY, encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    return str(path)

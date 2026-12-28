@@ -59,7 +59,7 @@ proof-of-work check --staged       # gate what you are about to commit
 Install the local convenience hook (protect a separate trusted CI gate for enforcement):
 
 ```bash
-proof-of-work install-hook         # writes .git/hooks/pre-commit
+proof-of-work install-hook         # writes the pre-commit hook where Git looks for it
 ```
 
 Needs Python 3.11+. Runtime dependencies are `cryptography` (to sign the log) and PyYAML (to safely load strict eval tasks).
