@@ -216,10 +216,12 @@ def test_actual_baseline_comparison_positive_and_negative(tmp_path):
 def test_a_pytest_crash_is_reported_apart_from_a_run_without_tests(tmp_path):
     (tmp_path / "test_app.py").write_text("import pytest\n\ndef test_value():\n    pytest.skip('later')\n")
     skipped = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
-    assert not skipped.ran and "did not finish" not in skipped.raw
-    (tmp_path / "conftest.py").write_text("def pytest_sessionstart():\n    raise RuntimeError\n")
-    crashed = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
-    assert not crashed.ran and "pytest did not finish (exit code 3)" in crashed.raw
+    assert not skipped.ran and skipped.passed is False
+    for hook, code in (("pytest_sessionstart()", 3), ("pytest_runtest_setup()", 1)):
+        (tmp_path / "conftest.py").write_text(f"def {hook}:\n    raise RuntimeError\n")
+        crashed = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=False)
+        assert not crashed.ran and crashed.passed is None, crashed.raw
+        assert f"pytest did not finish (exit code {code})" in crashed.raw
 
 
 @pytest.mark.parametrize("collect_coverage", [True, False])

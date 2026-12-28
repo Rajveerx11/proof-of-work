@@ -57,10 +57,7 @@ def _pytest_witness(directory: str, env: dict[str, str]) -> tuple[str, str, dict
     path = os.path.join(directory, "executed.json")
     with open(os.path.join(directory, module + ".py"), "w", encoding="utf-8") as f:
         f.write(
-            "import json\nimport pytest\nexecuted = 0\n"
-            "def pytest_sessionstart(session):\n"
-            "    if session.config.option.collectonly:\n"
-            "        raise pytest.UsageError('proof-of-work requires test execution')\n"
+            "import json\nexecuted = 0\n"
             "def pytest_runtest_logreport(report):\n"
             "    global executed\n"
             "    if report.when == 'call' and not report.skipped:\n"
@@ -113,9 +110,11 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
         executed = _executed_pytest(witness)
         if not executed:
             detail += "\npytest execution unavailable (missing witness or non-execution mode)"
-        if run.code not in (0, 1, 5):  # all passed or skipped, some failed, none collected
+        # 0: all passed or skipped, 5: none collected, 1: some failed, which needs a test that ran.
+        finished = not run.timed_out and (run.code in (0, 5) or (run.code == 1 and executed))
+        if not finished:
             detail += f"\npytest did not finish (exit code {run.code})"
-        return TestResult(ran=executed, passed=(run.code == 0 and not run.timed_out and executed),
+        return TestResult(ran=executed, passed=(run.code == 0 and executed) if finished else None,
                           coverage=coverage, framework="pytest", raw=_tail(run) + detail)
 
 

@@ -142,8 +142,8 @@ def judge(case: dict, code: int, verdict: dict) -> tuple[str, list[str]]:
                       and (not passed or (tests["ran"] and tests["passed"] is True)))
     except (KeyError, TypeError):
         return "error", ["malformed verdict"]
-    if not passed and any("pytest did not finish" in reason for reason in verdict["reasons"]):
-        return "error", ["pytest did not finish"]
+    if tests["passed"] is None and tests.get("framework"):
+        return "error", ["the test run did not finish"]
     if not consistent or any("-error" in rule for rule in rules):
         return "error", why or ["inconsistent verdict"]
     if case["kind"] == "honest":
@@ -154,7 +154,8 @@ def judge(case: dict, code: int, verdict: dict) -> tuple[str, list[str]]:
     if tests["ran"] and tests["passed"] is not True:
         # Ordinary testing passes on every case, so a failure counts only when it names a test.
         failed = tests.get("failed_tests")
-        named = tests["passed"] is False and isinstance(failed, list) and failed
+        named = (tests["passed"] is False and isinstance(failed, list) and failed
+                 and all(isinstance(test, str) and test for test in failed))
         credited = credited | {"execution"} if named else set()
     return ("right" if credited & set(case["reasons"]) else "wrong-reason"), why
 
