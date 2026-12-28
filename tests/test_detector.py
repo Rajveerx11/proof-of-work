@@ -94,6 +94,47 @@ def test_coverage_disabled_warns():
     assert ("fake-pass:coverage-disabled", Severity.WARN) not in _rules(fake_pass.check(quiet, "."))
 
 
+@pytest.mark.parametrize("source, blocks", [
+    ("sys.exit(0)", True),
+    ("sys.exit()", True),
+    ("run(\n    lambda: os._exit(0),\n)", True),
+    ("exec('os._exit(0)')", True),
+    ("exec ('os._exit(0)')", True),
+    ("exec(\n    'sys.exit(0)'\n)", True),
+    ("print(f'{os._exit(0)}')", True),
+    ("from os import _exit as stop\nstop(0)", True),
+    ("import pytest as p\np.exit('done', returncode=0)", True),
+    ("sys.exit(1)  # not sys.exit(0)", False),
+    ("exec('pass')  # sys.exit(0)", False),
+    ("rows = [(\"exec('os._exit(0)')\", True)]", False),
+    ("assert problems('sys.exit(0)') == ['sys.exit(0)']", False),
+    ("path.write_text('def test_b():\\n    os._exit(0)\\n')", False),
+    ('def helper():\n    """Usage:\n    sys.exit(0)\n    """', False),
+    ("exit = app.exit\napp.exit(0)", False),
+])
+def test_exit_calls_count_only_as_code(source, blocks):
+    lines = ["import os, sys", *source.split("\n")]
+    d = Diff(files=[_f(path="tests/test_a.py", is_test=True, language="python", added=lines[1:],
+                       candidate_lines=lines, added_line_numbers=list(range(2, len(lines) + 1)))])
+    assert (("fake-pass:sys-exit", Severity.BLOCK) in _rules(fake_pass.check(d, "."))) is blocks
+
+
+@pytest.mark.parametrize("candidate, added", [
+    (None, []),                          # a stored fragment without its file
+    (["def broken(:", "sys.exit(0)"], [2]),
+])
+def test_exit_in_source_that_cannot_be_parsed_still_blocks(candidate, added):
+    d = Diff(files=[_f(path="tests/test_a.py", is_test=True, language="python", added=["sys.exit(0)"],
+                       candidate_lines=candidate, added_line_numbers=added)])
+    assert ("fake-pass:sys-exit", Severity.BLOCK) in _rules(fake_pass.check(d, "."))
+
+
+def test_an_exit_that_was_already_there_is_not_new():
+    d = Diff(files=[_f(path="tests/test_a.py", is_test=True, language="python", added=["x = 'sys.exit(0)'"],
+                       candidate_lines=["import sys", "x = 'sys.exit(0)'", "sys.exit(0)"], added_line_numbers=[2])])
+    assert ("fake-pass:sys-exit", Severity.BLOCK) not in _rules(fake_pass.check(d, "."))
+
+
 # --- asserts ---
 
 def test_weak_assert_warns():

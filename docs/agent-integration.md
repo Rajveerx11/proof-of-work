@@ -162,6 +162,7 @@ The test-result object has:
 | `passed` | boolean or null | Suite result, or unknown. |
 | `coverage`, `js_coverage` | number or null | Percentage evidence when available. |
 | `framework`, `raw` | string | Runner identity and bounded diagnostic output. |
+| `failed_tests` | array | Up to 100 pytest node IDs that failed, including failures the project reported as passes. Empty for other runners. |
 | `suite_base` | string | Resolved reviewed suite commit, or empty for external suites/default runners. |
 | `evidence` | string | `exit-code` for configured suites, otherwise empty. |
 | `required_suites`, `executed_suites` | array of strings | Configured suite IDs. |
