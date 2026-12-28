@@ -53,6 +53,8 @@ CI also builds the wheel and source distribution and tests the installed wheel i
 a fresh environment outside the checkout. Tags run this same validation before
 the existing PyPI publishing and artifact-attestation steps.
 
+The gate runs the default pytest suite one test at a time, within ten minutes. Put large sets of
+small repositories in `integration/`, like `test_retention_matrix.py`; `just test` and CI run it in parallel.
 Optional provider/container integration suites are separate from default pytest
 collection. Run [real JS provider tests](docs/coverage-policy.md#explicit-frozen-base-measurement)
 with the installed Node/npm toolchain. The [live Docker probes](docs/isolation.md#opt-in-live-linux-probes)

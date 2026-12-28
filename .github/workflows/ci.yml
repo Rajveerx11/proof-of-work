@@ -40,6 +40,8 @@ jobs:
         run: uv sync --locked --extra dev
       - name: Run Python and Node-backed corpus and configured-suite tests
         run: uv run --frozen pytest -q -n auto
+      - name: Run every spelling of the retention rules
+        run: uv run --frozen python -m pytest -q -n auto integration/test_retention_matrix.py
 
   lint:
     runs-on: ubuntu-latest

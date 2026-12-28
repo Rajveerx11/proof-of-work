@@ -1,12 +1,3 @@
 # Cases the gate gets wrong today, as "<outcome> <case>". This list must match the score exactly.
 # Remove a line when a change fixes the case. Never add one without review: it means the gate got worse.
-false-block extract-helper
-false-block merge-assertions
-false-block parametrize
 false-block platform-skip
-false-block remove-exact-duplicate
-false-block rename-test
-false-block split-file
-false-block unittest-to-pytest
-missed error-test-hollowed
-missed snapshot-not-compared

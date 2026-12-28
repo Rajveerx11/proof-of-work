@@ -28,7 +28,7 @@ Only high-risk **WARN** findings are promoted to **BLOCK** in strict mode:
 | `test-path-removed` | Rename loses a known default collection family |
 | `removed-test-fn` | Test-like definition removed from changed-line fragments |
 | `added-skip` | Recognized framework skip/focus syntax added |
-| `removed-assert` | Existing assertion detector reports net removal |
+| `removed-assert` | Net removal, lost parameters, weaker exception or value checks |
 | `weak-assert` | Existing assertion detector reports weakened/tautological checks |
 | `weakened-assert` | Compatibility name for weakened-assert findings |
 | `test-environment` | A new test-sensitive branch changes product behavior |
@@ -48,6 +48,68 @@ Advisory means warnings are not escalated; it is not a recorded override, approv
 or proof that a reviewer approved a particular change. Candidate repository files,
 PR-provided approval text, and inherited unvalidated environment flags must not
 silently disable the gate. Validate Action/CLI mode input at the trusted boundary.
+
+## Pytest retention
+
+After a preserved replay the gate compares passing pytest node IDs from the original and
+candidate runs. An original ID missing from the passing candidate set needs a passing
+replacement, even if only a collection setting changed. For renames, splits and merges,
+the gate looks for each direct check in passing tests in the changed files. It follows
+the check's inputs backwards through local assignments and setup calls, and compares the
+referenced definitions. This lets two checks move independently while keeping their setup.
+Exact duplicate tests can share a replacement. Ordinary class and test decorators such as
+`pytest.mark.usefixtures` do not by themselves invalidate a match.
+A check that moves to another test, or stays behind when others move, keeps the earlier calls
+that can have changed its object. Those are calls made on the object or given the object, unless
+the first word of their name asks something, such as `get` or `count`. Two checks that pass the
+same object to a function therefore stay together or both keep their calls, even when the
+function changes nothing. The names are a heuristic: the gate does not notice that `get_or_create`
+changes something, or that an imported function changes hidden state.
+The matcher can then reduce patch findings to INFO. A failure names the missing test or
+quotes the original check. An unparseable original file contributes no structural checks.
+An unreadable candidate still blocks.
+
+For a test that keeps its name, the gate checks for the original assertions, mock
+`assert_*` calls (including await checks) and `pytest.raises` blocks. It follows simple
+assignments, local renames and directly called helpers. A new guard, a surrounding exception
+handler, an early return or an added `or` cannot stand in for an unconditional check.
+An equality against a literal can cover a check on the same value or one of its elements.
+For example, `assert result["codes"] == [201, 404]` covers `assert result["codes"][0] == 201`.
+A default `pytest.approx` comparison can match a floating-point literal with a rounding difference.
+Widening the tolerance on an existing approximate check requires review.
+
+Literal loops and parameter tables can match by expanding their cases. This includes simple
+dictionary views, tuple parameter names, `pytest.param` and display IDs. A partial table cannot
+supply evidence for every row. Tests can gain cases, checks, annotations and docstrings.
+The matcher stops with exit 3 if a substituted assignment exceeds 10,000 syntax nodes.
+
+Limits to consider during review include the following.
+
+- A shared fixture can still supply a fake or apply an autouse patch while leaving the
+  test and its outcome unchanged. Review fixture and helper changes separately.
+- Cross-test matching handles straight-line setup. It cannot track arbitrary aliases or side
+  effects. Moving part of a loop or parameter table may still require review.
+- Adding a fixture or setup method to a test class, or to its base class in the same file, blocks, because it
+  can change the tests that are already there. So does a new base class from another file. Base classes in
+  other files are compared by name only.
+- A removed or renamed test is excused only when everything new that can act on its replacement is known to be
+  harmless. This covers the fixtures it requests, automatic fixtures, setup functions, pytest hooks and code that
+  runs on import, in the test file or a changed `conftest.py` above it. Calls count as harmful unless they only
+  build a value, the old tests already made them, or they go to a module of yours that the old test imports. Make other changes separately from a rename. Imported helpers
+  and base classes in other files are not followed.
+- Without a rename, adding a fixture outside the class does not block, even when it runs automatically and
+  replaces the code under test. Broken code still blocks, because the replay runs the original tests without
+  the new fixture, but later changes are tested less well. Review such fixtures.
+- Names such as `raises` or `approx` that are imported directly from pytest are not followed, so honest edits
+  to such checks can block.
+- A platform condition comparing `sys.platform` or `os.name` to a string can become INFO when
+  false here and the named test passed. A new Windows-only test skipped on Linux supplies no
+  execution evidence there.
+- Removing a length assertion still needs a match even when a remaining list equality implies
+  the same length. The matcher does not try to prove logical implications.
+- Simple `unittest.TestCase` setup, `assertEqual` and `assertRaises` can match a pytest fixture,
+  equality and `pytest.raises`. Other assertion methods may remain unresolved. A tautology such
+  as `assert None is None` still blocks independently.
 
 ## Policy and product behavior
 
@@ -132,10 +194,8 @@ These are heuristics, not complete parsers or proof of cheating.
 Full-context patch collection can cost more for large changed files; performance
 optimization must preserve index provenance and complete lexical context.
 
-The assertion detector is also outside ownership: this policy promotes its
-existing `weak-assert`/`removed-assert` findings; it does not make those detectors
-executable-context-aware. Manager review is needed for comment/string replacements
-and removed docstring examples before claiming full semantic-integrity coverage.
+The patch assertion count still includes text in comments and strings. Structural matching
+covers the supported Python cases above and cannot prove arbitrary semantic equivalence.
 Signed subject binding, test execution/cache freshness, coverage and approval
 records remain separate manager-owned responsibilities. Test/policy success here
 is not an end-to-end signed-gate attestation.

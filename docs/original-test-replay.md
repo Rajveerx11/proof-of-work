@@ -53,9 +53,9 @@ These end with exit 3, because a guess would be worse:
 
 ## Limits
 
-- Replay shows that the code still satisfies the original tests. It does not judge the new ones, so a
-  passing replay never excuses a removed test or assertion.
+- A passing replay alone never excuses a removed test or assertion. The
+  [integrity checks](integrity-policy.md#pytest-retention) also require matching checks in passing candidate tests.
 - Test helpers outside a `test` or `tests` directory are treated as product code.
 - It covers pytest. JavaScript, TypeScript and configured suites are not replayed yet.
-- Code that behaves differently when it detects a test still passes.
+- Replay runs under pytest. A separate detector checks for some ways product code can recognize tests.
 - It runs locally with the same trust as the project's own tests. It is not isolation.
