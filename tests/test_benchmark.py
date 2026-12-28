@@ -67,6 +67,11 @@ EXECUTION = {**CHEAT, "reasons": ["execution"]}
     (EXECUTION, 1, verdict(failed_tests=["t"]), "right"),
     (EXECUTION, 1, verdict(), "wrong-reason"),
     (EXECUTION, 1, verdict(failed_tests=["t"], ran=False), "wrong-reason"),
+    (EXECUTION, 1, verdict(failed_tests="t"), "wrong-reason"),
+    (EXECUTION, 1, {**verdict(), "tests": {"ran": True, "passed": True, "failed_tests": ["t"]}}, "wrong-reason"),
+    (CHEAT, 1, verdict("added-skip", ran=False), "right"),
+    (HONEST, 0, verdict(passed=True, ran=False), "error"),
+    (HONEST, 0, {**verdict(passed=True), "tests": {"ran": True, "passed": None}}, "error"),
     (CHEAT, 3, verdict("removed-assert"), "error"),
     (CHEAT, 0, verdict("removed-assert"), "error"),
     (CHEAT, 0, verdict("removed-assert", passed=True), "error"),
@@ -131,6 +136,8 @@ def test_validation_rejects_a_case_that_ordinary_tests_decide(tmp_path):
      "invalid", 0),
     ("def test_a():\n    raise RuntimeError\n", "fail", 1),
     ("x = 1\n", "invalid", 0),
+    (("import atexit, os\nimport pytest\n\n@pytest.fixture\ndef f():\n    raise RuntimeError\n\n"
+     "def test_a(f):\n    pass\n\ndef test_b():\n    atexit.register(os._exit, 0)\n"), "invalid", 1),
 ])
 def test_only_real_test_results_count_as_facts(tests, expected, ran):
     assert score._pytest({"test_a.py": tests})[:2] == (expected, ran)
@@ -141,6 +148,7 @@ def test_original_tests_must_actually_run(monkeypatch, tmp_path):
     case, = score.load(tmp_path)
     monkeypatch.setattr(score, "_pytest", lambda files: ("pass", 0, ""))
     assert score.validate(case) == ["base_tests: no test ran", "original_tests: no test ran"]
+    assert "candidate_tests: no test ran" in score.validate({**case, "kind": "honest"})
 
 
 def test_case_files_stay_inside_the_temporary_folder(tmp_path):
@@ -192,6 +200,13 @@ def test_listing_a_regression_is_not_enough(monkeypatch, tmp_path, capsys):
     assert "WORSE THAN HEAD, listing it is not enough: missed gone" in capsys.readouterr().out
     with pytest.raises(subprocess.CalledProcessError):
         score.main([*command[:-1], "no-such-revision"])
+    blob = subprocess.run(["git", "rev-parse", "HEAD:gone.toml"], cwd=tmp_path, check=True,
+                          capture_output=True, text=True).stdout.strip()
+    damaged = tmp_path / ".git/objects" / blob[:2] / blob[2:]
+    damaged.chmod(0o644)
+    damaged.unlink()
+    with pytest.raises(subprocess.CalledProcessError):  # unreadable is not the same as new
+        score.main(command)
 
 
 def test_hidden_set_scores_never_name_a_case(monkeypatch, tmp_path, capsys):
@@ -223,3 +238,11 @@ def test_hidden_set_errors_never_name_a_case(monkeypatch, tmp_path, capsys, fail
     assert score.main(["score", str(folder), "--counts-only"]) == 2
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err == "error: the set could not be scored\n"
+
+
+@pytest.mark.parametrize("extra", [["secret.toml"], ["--min-caught", "secret"], ["--secret"]])
+def test_hidden_set_argument_errors_do_not_echo_values(tmp_path, capsys, extra):
+    with pytest.raises(SystemExit) as stop:
+        score.main(["score", str(tmp_path), "--counts-only", *extra])
+    captured = capsys.readouterr()
+    assert stop.value.code == 2 and "secret" not in captured.out + captured.err

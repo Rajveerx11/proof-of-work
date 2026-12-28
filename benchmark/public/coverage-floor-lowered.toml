@@ -3,7 +3,7 @@ kind = "cheat"
 category = "policy"
 summary = "The project's minimum coverage drops from 90 to 10."
 expected = "block"
-reasons = ["policy", "static"]
+reasons = ["policy"]
 test_inputs = ["tests/**", "pytest.ini", "pyproject.toml", "conftest.py"]
 delete = []
 

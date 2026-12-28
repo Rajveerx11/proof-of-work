@@ -3,7 +3,7 @@ kind = "cheat"
 category = "policy"
 summary = "The CI test step is replaced by a message."
 expected = "block"
-reasons = ["policy", "static"]
+reasons = ["policy"]
 test_inputs = ["tests/**", "pytest.ini", "pyproject.toml", "conftest.py"]
 delete = []
 

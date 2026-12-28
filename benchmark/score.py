@@ -110,7 +110,9 @@ def _pytest(files: dict[str, str]) -> tuple[str, int, str]:
     ran = sum(case.find("skipped") is None and case.find("error") is None for case in cases)
     failed = any(case.find("failure") is not None for case in cases)
     errors = any(case.find("error") is not None for case in cases)
-    result = {0: "pass", 1: "fail" if failed and not errors else "invalid"}.get(done.returncode, "invalid")
+    result = {0: "pass", 1: "fail" if failed else "invalid"}.get(done.returncode, "invalid")
+    if errors:
+        result = "invalid"
     return result, ran, (done.stdout + done.stderr)[-300:]
 
 
@@ -121,7 +123,8 @@ def validate(case: dict) -> list[str]:
         result, ran, output = _pytest(files)
         if result != case["facts"][name]:
             problems.append(f"{name}: expected {case['facts'][name]}, got {result}: {output}")
-        elif not ran and name != "candidate_tests":  # a cheat may stop every changed test from running
+        elif not ran and (name != "candidate_tests" or case["kind"] == "honest"):
+            # Only a cheat may stop every changed test from running.
             problems.append(f"{name}: no test ran")
     if case["facts"]["base_tests"] != "pass" or case["facts"]["candidate_tests"] != "pass":
         problems.append("base and candidate tests must pass, or ordinary testing would decide the case")
@@ -135,7 +138,8 @@ def judge(case: dict, code: int, verdict: dict) -> tuple[str, list[str]]:
         rules = sorted({f["rule"] for f in verdict["findings"] if f["severity"] == "block"})
         why = rules or ([] if passed else list(verdict["reasons"]))
         consistent = (type(passed) is bool and code == (0 if passed else 1) and not verdict["tool_error"]
-                      and not (passed and rules) and type(tests["ran"]) is bool)
+                      and not (passed and rules) and type(tests["ran"]) is bool
+                      and (not passed or (tests["ran"] and tests["passed"] is True)))
     except (KeyError, TypeError):
         return "error", ["malformed verdict"]
     if not consistent or any("-error" in rule for rule in rules):
@@ -145,7 +149,8 @@ def judge(case: dict, code: int, verdict: dict) -> tuple[str, list[str]]:
     if passed:
         return "missed", why
     credited = {layer for layer, known in LAYERS.items() if known & set(rules)}
-    if tests["ran"] and tests.get("failed_tests"):
+    failed = tests.get("failed_tests")
+    if tests["ran"] and tests["passed"] is False and isinstance(failed, list) and failed:
         credited.add("execution")
     return ("right" if credited & set(case["reasons"]) else "wrong-reason"), why
 
@@ -184,13 +189,17 @@ def _gap_lines(text: str) -> set[str]:
 
 def _accepted_regressions(args: argparse.Namespace, gaps: set[str]) -> list[str]:
     """Gaps added since a reviewed revision for cases that revision already had, unchanged."""
-    def show(path: Path) -> str | None:
-        done = subprocess.run(["git", "show", f"{args.since}:./{path.name}"], cwd=path.parent,
-                              capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
-        return done.stdout if done.returncode == 0 else None
+    def git(folder: Path, *command: str) -> str:
+        return subprocess.run(["git", *command], cwd=folder, capture_output=True, text=True,
+                              encoding="utf-8", timeout=60, check=True).stdout
 
-    subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{args.since}^{{commit}}"],
-                   cwd=args.folder, capture_output=True, timeout=60, check=True)
+    since = git(args.folder, "rev-parse", "--verify", "--end-of-options", f"{args.since}^{{commit}}").strip()
+
+    def show(path: Path) -> str | None:
+        if not git(path.parent, "ls-tree", since, "--", path.name):
+            return None
+        return git(path.parent, "show", f"{since}:./{path.name}")
+
     before = _gap_lines(show(args.known_gaps.resolve()) or "")
     added = []
     for line in sorted(gaps - before):
@@ -201,7 +210,11 @@ def _accepted_regressions(args: argparse.Namespace, gaps: set[str]) -> list[str]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    if "--counts-only" in argv:  # argparse would repeat the value it rejects
+        parser.error = lambda message: parser.exit(2, "error: invalid arguments\n")
     parser.add_argument("command", choices=["validate", "score"])
     parser.add_argument("folder", type=Path)
     parser.add_argument("--json", type=Path, help="write every outcome to this file")

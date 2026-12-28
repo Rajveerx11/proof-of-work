@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import operator
 import re
 import warnings
 
@@ -16,7 +17,11 @@ _ASSERT_ONE = re.compile(r"\bassert\s+1\b")
 _ASSERT_LINE = re.compile(r"\bassert\s|\bself\.assert|\bexpect\(")
 
 
-_LITERAL = (ast.Constant, ast.Compare, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop, ast.cmpop)
+_LITERAL = (ast.Constant, ast.Tuple, ast.List, ast.Set, ast.Compare, ast.BinOp, ast.UnaryOp,
+            ast.operator, ast.unaryop, ast.cmpop, ast.expr_context)
+_COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
+            ast.Gt: operator.gt, ast.GtE: operator.ge, ast.Is: operator.is_, ast.IsNot: operator.is_not,
+            ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
 
 
 def _truth(node: ast.expr) -> bool | None:
@@ -24,7 +29,8 @@ def _truth(node: ast.expr) -> bool | None:
     if isinstance(node, ast.Constant):
         return bool(node.value)
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return bool(node.elts)
+        fixed = any(not isinstance(item, ast.Starred) for item in node.elts)
+        return True if fixed else None if node.elts else False
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         value = _truth(node.operand)
         return None if value is None else not value
@@ -32,8 +38,17 @@ def _truth(node: ast.expr) -> bool | None:
         decides = isinstance(node.op, ast.Or)
         values = [_truth(value) for value in node.values]
         return decides if decides in values else None if None in values else not decides
-    # Literal arithmetic such as `1 + 1 == 2` checks nothing, so its result does not matter.
-    return True if all(isinstance(part, _LITERAL) for part in ast.walk(node)) else None
+    if not all(isinstance(part, _LITERAL) for part in ast.walk(node)):
+        return None
+    if isinstance(node, ast.Compare):
+        try:
+            values = [ast.literal_eval(part) for part in (node.left, *node.comparators)]
+            return all(_COMPARE[type(op)](a, b) for op, a, b in zip(node.ops, values, values[1:]))
+        except TypeError:
+            return False  # such as `1 < "a"`, which always raises
+        except ValueError:
+            pass  # literal arithmetic, which literal_eval does not calculate
+    return True  # it checks nothing in the code, whatever the result
 
 
 def _always_passes(node: ast.AST) -> bool:
