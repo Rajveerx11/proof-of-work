@@ -1,3 +1,6 @@
 # Bash rejects CRLF, which Git for Windows can check out.
 *.sh text eol=lf
 scripts/pre-push text eol=lf
+
+# Parallel branches each add lines here. Keep both sides instead of conflicting.
+CHANGELOG.md merge=union
