@@ -69,7 +69,10 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked --extra dev
       - name: Score the gate against labeled cheating and honest changes
-        run: uv run --frozen python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt --since HEAD^1
+        run: uv run --frozen python benchmark/score.py score benchmark/public --min-caught 44 --max-false-blocks 8 --max-seconds 300 --known-gaps benchmark/known-gaps.txt --since HEAD^1
+
+      - name: Check critical mutations
+        run: uv run --frozen python benchmark/mutations.py
 
   report:
     name: static HTML report artifact

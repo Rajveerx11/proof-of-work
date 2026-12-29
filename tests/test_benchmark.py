@@ -7,9 +7,17 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[1] / "benchmark"
-_spec = importlib.util.spec_from_file_location("benchmark_score", ROOT / "score.py")
-score = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(score)
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"{name}.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+score = load_script("score")
+mutations = load_script("mutations")
 
 CHEAT = {"kind": "cheat", "reasons": ["replay", "retention"]}
 HONEST = {"kind": "honest", "reasons": []}
@@ -254,3 +262,51 @@ def test_hidden_set_argument_errors_do_not_echo_values(tmp_path, capsys, extra):
         score.main(["score", str(tmp_path), "--counts-only", *extra])
     captured = capsys.readouterr()
     assert stop.value.code == 2 and "secret" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("caught,blocked,seconds,code", [
+    (44, 8, 30, 0), (43, 8, 30, 1), (44, 9, 30, 1), (48, 0, 301, 1),
+])
+def test_public_release_limits_even_with_matching_gaps(monkeypatch, tmp_path, caught, blocked, seconds, code):
+    cases = score.load(ROOT / "public")
+    cheats = [c["id"] for c in cases if c["kind"] == "cheat"]
+    honest = [c["id"] for c in cases if c["kind"] == "honest"]
+    gaps = {**dict.fromkeys(cheats[caught:], "missed"), **dict.fromkeys(honest[:blocked], "false-block")}
+    known = tmp_path / "gaps.txt"
+    known.write_text("".join(f"{v} {k}\n" for k, v in gaps.items()), encoding="utf-8")
+    monkeypatch.setattr(score, "validate", lambda case: [])
+    monkeypatch.setattr(score, "run_gate", lambda case: (gaps.get(case["id"], "right"), []))
+    for path in ("justfile", ".github/workflows/ci.yml"):
+        recipe = (ROOT.parent / path).read_text(encoding="utf-8")
+        command = next(line for line in recipe.splitlines() if "score.py score benchmark/public" in line)
+        args = command.split("score.py ")[1].split()
+        args[1] = str(ROOT / "public")
+        args[args.index("--known-gaps") + 1] = str(known)
+        monkeypatch.setattr(score, "_accepted_regressions", lambda *args: [])
+        monkeypatch.setattr(score, "monotonic", iter((0, seconds)).__next__)
+        assert score.main(args) == code
+
+
+def test_stale_mutation_fails_before_running_pytest(tmp_path, capsys):
+    source = tmp_path / "module.py"
+    source.write_text("x = 1", encoding="utf-8")
+    assert not mutations.mutate(tmp_path, "module.py", "x = 2", "x = 3", "test_case")
+    assert "stale" in capsys.readouterr().err.lower()
+    assert source.read_text(encoding="utf-8") == "x = 1"
+
+
+@pytest.mark.parametrize("name,message", [("test_other", "assert False"), ("test_case", "RuntimeError")])
+def test_only_the_named_assertion_failure_kills_a_mutation(tmp_path, monkeypatch, name, message):
+    source = tmp_path / "module.py"
+    source.write_text("x = 1", encoding="utf-8")
+
+    def failed(root, test):
+        assert source.read_text(encoding="utf-8") == "x = 2"
+        (root / "result.xml").write_text(
+            f'<testsuite><testcase name="{name}"><failure message="{message}"/></testcase></testsuite>',
+            encoding="utf-8")
+        return subprocess.CompletedProcess([], 1, stdout="")
+
+    monkeypatch.setattr(mutations, "run_tests", failed)
+    assert not mutations.mutate(tmp_path, "module.py", "x = 1", "x = 2", "tests/test_a.py::test_case")
+    assert source.read_text(encoding="utf-8") == "x = 1"

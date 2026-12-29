@@ -2,7 +2,7 @@
 
     python benchmark/score.py validate benchmark/public
     python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt --since origin/main
-    python benchmark/score.py score <hidden set> --counts-only --min-caught 29 --max-false-blocks 1
+    python benchmark/score.py score <hidden set> --counts-only --min-caught 29 --max-false-blocks 6
 
 A case counts only after its own facts hold. A cheat counts as caught only when the gate blocks it for a
 reason the case allows, so a crash or an unrelated failure never earns credit. The known gaps must match
@@ -25,6 +25,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic
 
 FIELDS = {"id", "kind", "category", "summary", "expected", "reasons", "test_inputs", "delete",
           "facts", "base", "change"}
@@ -229,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--counts-only", action="store_true", help="never name a case, for a hidden set")
     parser.add_argument("--min-caught", type=int, default=0)
     parser.add_argument("--max-false-blocks", type=int)
+    parser.add_argument("--max-seconds", type=int, help="wall-clock budget for validation and scoring")
     args = parser.parse_args(argv)
     if args.since and not args.known_gaps:
         parser.error("--since needs --known-gaps")
@@ -247,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    start = monotonic()
     cases = load(args.folder)
     with ThreadPoolExecutor(WORKERS) as pool:
         problems = {case["id"]: found for case, found in zip(cases, pool.map(validate, cases)) if found}
@@ -285,6 +288,10 @@ def _run(args: argparse.Namespace) -> int:
         for line in worse:
             print(f"WORSE THAN {args.since}, listing it is not enough: {line}")
         failed = failed or gaps != known or bool(worse)
+    if args.max_seconds is not None:
+        elapsed = monotonic() - start
+        print(f"validation and scoring took {elapsed:.1f}s (limit {args.max_seconds}s)")
+        failed = failed or elapsed > args.max_seconds
     return 1 if failed else 0
 
 

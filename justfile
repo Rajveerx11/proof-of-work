@@ -25,7 +25,7 @@ setup:
 
 # Every pull request check that runs on one machine, in parallel. Commit first; it must pass before a task is done.
 [parallel]
-check: doctor lint whitespace test benchmark js report package gate secrets
+check: doctor lint whitespace test benchmark mutations js report package gate secrets
 
 # Confirm the lockfile is current and installed. If this fails, run `just setup`.
 doctor:
@@ -47,7 +47,11 @@ test:
 
 # Score the gate against labeled cheating and honest changes. The known gaps must match exactly.
 benchmark:
-    uv run --frozen --no-sync python benchmark/score.py score benchmark/public --known-gaps benchmark/known-gaps.txt --since refs/remotes/origin/main
+    uv run --frozen --no-sync python benchmark/score.py score benchmark/public --min-caught 44 --max-false-blocks 8 --max-seconds 300 --known-gaps benchmark/known-gaps.txt --since refs/remotes/origin/main
+
+# Prove that the named regression tests catch each critical mutation
+mutations:
+    uv run --frozen --no-sync python benchmark/mutations.py
 
 # Real Jest and Vitest coverage. Needs Node, npm and network access.
 js:
