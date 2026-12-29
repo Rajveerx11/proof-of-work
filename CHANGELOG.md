@@ -4,9 +4,10 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
-This section describes unreleased 0.3.0 source functionality. No 0.3.0 tag, PyPI
-publication or GitHub release has been created by this hardening change. Verify
-the installed Git commit as well as the package version.
+## [0.3.0] - 2026-12-30
+
+See [upgrading from v0.2.0](docs/installation.md#upgrade-from-v020). The v0.2.0 Git hook can commit to your
+real repository from a linked worktree; upgrade if you use it.
 
 ### Added
 
@@ -17,8 +18,8 @@ the installed Git commit as well as the package version.
   identical static dependency and build inputs, including `requirements*.txt`. JSON and
   signed evidence record both Python environments. A mismatch returns 3.
 - Newly bootstrapped mixed baselines enforce separate Python and JS/TS coverage floors.
-  Existing mixed baselines with one number still apply it to both languages.
-
+  An existing mixed baseline with one number still applies it to both languages if it names its metric and
+  languages. v0.2.0 baselines do not, and block until they are replaced.
 - The GitHub Action installs the gate in its own environment and runs the tests with the project's
   Python (`python` input, 3.9 or later). It also accepts `merge_group` events, a `base` and a
   `working-directory` input, and reports the exit code as an output. Before, it installed
@@ -54,10 +55,13 @@ the installed Git commit as well as the package version.
 
 ### Changed
 
+- A release is refused when its code or distributions differ from the qualified ones, or its recorded results miss a
+  threshold. The results themselves are the maintainers' own measurement. CI also installs the sdist
+  and lets both packages judge real changes and continue a v0.2.0 log.
 - `verify-log` only reads. It returns 0 for an intact log, 1 for a tampered or erased one and 3 when it cannot
   be read. An empty log used to count as intact. `--expect-head HASH` also detects removed newest entries.
-- The gate refuses to add to a log that lost its entries or keys, and says how to recover, instead of starting
-  over silently. New entries also sign their time. Entries written by 0.2.0 still verify.
+- The gate refuses to add to a log without its entries or keys, or with a changed newest entry, and says how to
+  recover, instead of starting over silently. `verify-log` checks every entry. New entries also sign their time. Entries written by 0.2.0 still verify.
 - Signed evidence includes the framework, each suite's outcome, and what the original-test replay ran and found.
 - Local commands retain the last 64 KiB per stream and replace invalid UTF-8.
   The gate stops background children on exit, timeout, Ctrl+C, POSIX SIGTERM
@@ -81,6 +85,10 @@ the installed Git commit as well as the package version.
 
 - A configured suite whose tool is a mise or Volta shim says so and how to fix it. The gate used to start the
   version manager instead of the tool, which failed without a reason.
+- Ending the gate with SIGTERM or SIGHUP, as a cancelled CI job does, removes its temporary files and worktrees
+  before it exits. A second signal, or Ctrl+C, does not interrupt that clean-up. If a new
+  coverage baseline cannot get its signed entry, the gate removes it again. If that fails too, the check still blocks
+  but the file stays, so look for a leftover baseline after a `log-unavailable` failure.
 - Python files that no test runs count as uncovered in a folder with brackets in its name too. coverage 7.18 reads
   such a path as a pattern, so they were missing from the report and coverage looked too high.
 - Changes that select no language now run the built-in suites found in the reviewed
@@ -126,8 +134,7 @@ the installed Git commit as well as the package version.
 
 - Docker gate routing and untrusted eval still fail closed: the experimental API and
   bounded live Linux evidence do not establish production untrusted execution.
-- No production-readiness certification, externally anchored attestation or new
-  release is implied. See [current status](docs/production-hardening-status.md).
+- No production-readiness certification or externally anchored attestation is implied. See [current status](docs/production-hardening-status.md).
 
 ## [0.2.0] - 2026-08-03
 

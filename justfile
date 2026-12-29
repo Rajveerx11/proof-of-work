@@ -97,6 +97,10 @@ gate:
     ${tools[@]+"${tools[@]}"} "$python" -I -S "$launcher" candidate "$base" "$head" || candidate=$?
     exit "$((protected > candidate ? protected : candidate))"
 
+# Qualify this commit for release, three times. Needs the hidden benchmark, which is not in this repository
+qualify $hidden:
+    uv run --frozen --no-sync python scripts/release_evidence.py record "$hidden" "reports/v$(uv version --short)/results.json"
+
 # Scan this branch's history and tracked or staged changes for secrets (not untracked files)
 secrets:
     gitleaks git --no-banner --redact --log-opts='--diff-merges=first-parent HEAD'

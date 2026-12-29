@@ -12,6 +12,7 @@ import pytest
 
 from proofofwork import engine, log
 from proofofwork.core import gitdiff, runner
+from proofofwork.core.cancel import interrupt_guard
 from proofofwork.core.sandbox.local import LocalSandbox
 from proofofwork.interfaces.cli import main
 from tests.test_production_policies import git, repo, result
@@ -81,7 +82,7 @@ if sys.argv[1] != 'finished':
 
 @pytest.mark.parametrize("signum", [signal.SIGBREAK] if os.name == "nt" else
                          [signal.SIGTERM, signal.SIGHUP])
-def test_gate_termination_stops_tests_and_descendants(tmp_path, signum):
+def test_gate_termination_stops_tests_and_descendants(tmp_path, tmp_path_factory, signum):
     repo(tmp_path)
     (tmp_path / "test_app.py").write_text("""
 import sqlite3, subprocess, sys
@@ -107,7 +108,9 @@ while not Path('finish').exists() and time.monotonic() < end:
     options = {"start_new_session": True}
     if os.name == "nt":
         options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    gate = subprocess.Popen(cmd, **options)
+    temporary = tmp_path_factory.mktemp("temporary")
+    env = {**os.environ, "TMPDIR": str(temporary), "TEMP": str(temporary), "TMP": str(temporary)}
+    gate = subprocess.Popen(cmd, env=env, **options)
     try:
         deadline = time.monotonic() + 15
         while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
@@ -120,6 +123,7 @@ while not Path('finish').exists() and time.monotonic() < end:
         else:
             os.killpg(gate.pid, signum)
             assert gate.wait(timeout=5) == -signum
+        assert list(temporary.iterdir()) == []
         for name in ("parent.db", "child.db"):
             db = sqlite3.connect(tmp_path / name, timeout=0.5)
             try:
@@ -430,3 +434,96 @@ def test_invalid_budget_rejected_before_collection(tmp_path, capsys, seconds):
     data = json.loads(capsys.readouterr().out)
     assert code == 3 and not data["passed"]
     assert "--time-budget" in data["tool_error"] and "positive" in data["tool_error"]
+
+
+SIGNALS = [signal.SIGBREAK] if os.name == "nt" else [signal.SIGTERM, signal.SIGHUP]
+
+
+def ended(tmp_path, script, signum):
+    """Run a script with an empty temporary folder. It must end by the signal and leave nothing there."""
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    env = {**os.environ, "TMPDIR": str(temporary), "TEMP": str(temporary), "TMP": str(temporary)}
+    done = subprocess.run([sys.executable, "-c", script, str(int(signum))], cwd=tmp_path, env=env, timeout=60,
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == (0xC000013A if os.name == "nt" else -signum), done.stderr
+    assert list(temporary.iterdir()) == []
+
+
+@pytest.mark.parametrize("signum", SIGNALS)
+@pytest.mark.parametrize("step", ["add", "remove"])
+def test_a_signal_while_git_changes_worktrees_leaves_none_behind(tmp_path, step, signum):
+    root = tmp_path / "root"
+    root.mkdir()
+    repo(root)
+    ended(tmp_path, f"""
+import signal, sys
+from proofofwork import engine
+from proofofwork.core import gitdiff
+from proofofwork.core.cancel import clean_exit
+
+run = gitdiff._git
+
+def interrupted(root, *args):
+    if args[:2] == ("worktree", {step!r}):
+        signal.raise_signal(int(sys.argv[1]))
+        signal.raise_signal(signal.SIGINT)
+    return run(root, *args)
+
+gitdiff._git = interrupted
+with clean_exit(), engine._snapshot("root", "HEAD", set(), staged=False):
+    pass
+""", signum)
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=root, capture_output=True, text=True,
+                            check=True).stdout
+    assert listed.count("worktree ") == 1
+
+
+@pytest.mark.parametrize("signum", SIGNALS)
+def test_a_signal_never_leaves_a_new_baseline_without_its_signed_entry(tmp_path, signum):
+    root = tmp_path / "root"
+    root.mkdir()
+    repo(root)
+    ended(tmp_path, """
+import os, signal, sys
+from proofofwork import log
+from proofofwork.interfaces.cli import main
+
+write = log.record
+
+def interrupted(*args):
+    signal.raise_signal(int(sys.argv[1]))
+    return write(*args)
+
+log.record = interrupted
+os.chdir("root")
+main(["check", "--update-baseline"])
+""", signum)
+    assert (root / ".proofofwork/baseline.json").exists()
+    assert main(["verify-log", "--db", str(root / ".proofofwork/log.db")]) == 0
+
+
+@pytest.mark.parametrize("signum", SIGNALS)
+def test_a_second_signal_or_a_nested_block_does_not_cut_the_clean_up_short(tmp_path, signum):
+    ended(tmp_path, """
+import os, signal, sys
+from proofofwork.core.cancel import clean_exit, interrupt_guard, temporary_directory
+
+with clean_exit(), temporary_directory():
+    try:
+        with clean_exit(), interrupt_guard():
+            signal.raise_signal(int(sys.argv[1]))
+    finally:
+        if os.name != "nt":  # there, only the guard holds signals back
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGHUP)
+""", signum)
+
+
+def test_ctrl_c_during_the_clean_up_waits_for_it(tmp_path):
+    seen = []
+    with pytest.raises(KeyboardInterrupt), interrupt_guard():
+        with interrupt_guard():
+            signal.raise_signal(signal.SIGINT)
+        seen.append("the outer block still finished")
+    assert seen

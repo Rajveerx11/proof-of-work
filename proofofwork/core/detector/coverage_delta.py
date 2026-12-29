@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import math
 import os
+from contextlib import suppress
+from uuid import uuid4
 
 from ...types import Finding, Severity, TestResult
 
@@ -109,7 +111,9 @@ def valid_coverage(value: object) -> bool:
 
 
 def write_baseline(root: str, coverage: float, *, staged: bool = False,
-                   identity: list[str] | None = None, floors: dict[str, float] | None = None) -> dict:
+                   identity: list[str] | None = None, floors: dict[str, float] | None = None,
+                   created: list | None = None) -> dict:
+    """Create a baseline. `created` receives its path, inode and content, which a caller needs to undo it."""
     if not valid_coverage(coverage):
         raise ValueError("coverage must be a finite percentage between 0 and 100")
     if identity is not None and identity not in (["python"], ["js"], ["js", "python"]):
@@ -126,9 +130,17 @@ def write_baseline(root: str, coverage: float, *, staged: bool = False,
     if os.path.islink(directory):
         raise ValueError("coverage baseline directory must not be a symlink")
     os.makedirs(directory, exist_ok=True)
-    # Exclusive creation: never replace even a malformed or concurrently created baseline.
-    with open(path, "x", encoding="utf-8") as f:
-        json.dump(data, f)
+    temporary = f"{path}.{uuid4().hex}.tmp"
+    try:
+        with open(temporary, "x", encoding="utf-8") as f:
+            json.dump(data, f)
+        if created is not None:
+            created.append((path, os.stat(temporary).st_ino, data))
+        # A link appears complete or not at all, and never replaces a baseline, not even a malformed one.
+        os.link(temporary, path)
+    finally:
+        with suppress(OSError):
+            os.unlink(temporary)
     return data
 
 

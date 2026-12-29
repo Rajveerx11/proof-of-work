@@ -32,7 +32,7 @@ $ proof-of-work check --base origin/main
 FAIL
   - block fake-pass:sys-exit: hard exit added in a test, passes without running (test_pay.py:1)
   - tests failed on a clean re-run: tests/test_refund.py::test_full_refund
-  - warn removed-test-fn: test function removed: test_refund
+  - block removed-test-fn: test function removed: test_refund
 # exit code 1, the commit or CI is blocked
 ```
 
@@ -42,19 +42,25 @@ reproducible.
 
 ## Install
 
-The latest published release is **v0.2.0**. Merged hardening on `main` is still
-**unreleased**; installing from PyPI or using the v0.2.0 Action does not include it.
-See [installation and local synchronization](docs/installation.md) for reviewed
-source installs, upgrades, Windows commands and commit verification.
+The latest release is **v0.3.0**. Coming from v0.2.0? Read
+[upgrading](docs/installation.md#upgrade-from-v020) first: some defaults are stricter, and v0.2.0
+has a Git hook bug that you should know about. See [installation](docs/installation.md) for
+source installs, Windows commands and commit verification.
 
 ```bash
-# run once, no install (requires uv)
-uvx --from proof-of-work-agent proof-of-work check --base origin/main
-
-# or install
+# in the environment that has your project's pytest and coverage
 pip install proof-of-work-agent    # PyPI name; CLI command stays proof-of-work
-proof-of-work check --staged       # gate what you are about to commit
+proof-of-work check --base origin/main --measure-base-coverage
+
+# or run once without installing (requires uv), with your project's own Python for the tests
+uvx --from proof-of-work-agent proof-of-work check --base origin/main --measure-base-coverage \
+  --test-python .venv/bin/python   # Windows: .venv\Scripts\python.exe
 ```
+
+`--measure-base-coverage` compares coverage with the base commit. A
+[committed baseline](docs/coverage-policy.md) replaces it. The Git hook needs the command installed
+and on `PATH` (the one-off `uvx` command does not do that) and a baseline: create one once, with nothing staged or
+changed, with `proof-of-work check --staged --update-baseline`.
 
 Install the local convenience hook (protect a separate trusted CI gate for enforcement):
 
@@ -81,17 +87,18 @@ git diff ──▶ deterministic checks ──▶ re-run real tests ──▶ co
 2. **Scans the git diff** for tampering: deleted or weakened tests, fake passes, coverage kills.
 3. **Mutation-tests** the change (optional) to catch present-but-gutted tests.
 4. Returns a plain **pass/fail with reasons** the agent or CI can branch on.
-5. **Logs every run** to a tamper-evident record, so you can prove the code was checked.
+5. **Logs every verdict** to a tamper-evident record, so you can prove the code was checked. A run that
+   ends early, for example because Git cannot be read, can leave no entry.
 
 ## What it catches
 
 | Signal | Severity | How |
 |---|---|---|
 | Deleted test file, fake-pass exit (`sys.exit(0)`, `process.exit(0)`), coverage drop vs baseline, function-under-test mocked away | **block** (fails the verdict) | deterministic detector |
-| Weakened/removed asserts, removed test functions, added `skip`/`only`/`xfail`, loss of test discovery on rename | **block** under source-tree strict policy (v0.2.0: warn) | deterministic heuristics + policy |
-| Preserved test rename, surviving mutants | **warn** (does not fail alone) | deterministic detector |
+| Weakened/removed asserts, removed test functions, added `skip`/`only`/`xfail`, loss of test discovery on rename | **block** under the default strict policy (v0.2.0: warn) | deterministic heuristics + policy |
+| Preserved test file rename, surviving mutants | **warn** (does not fail alone) | deterministic detector |
 | Real tests fail on a clean re-run | **block** | test runner |
-| A changed test hides broken behavior: the tests from before the change fail on the new code | **block** (unreleased source) | [original-test replay](docs/original-test-replay.md) |
+| A changed test hides broken behavior: the tests from before the change fail on the new code | **block** | [original-test replay](docs/original-test-replay.md) |
 | "Does this diff weaken verification or miss the task?" | metadata only | LLM judge (advisory, bring your own key) |
 
 A verdict **fails** if any block signal fires or the real tests fail. Python and JS/TS
@@ -108,12 +115,12 @@ and `3` for a tool error. See the [JSON and agent integration contract](docs/age
 - **GitHub Action:** the composite action at `proofofwork/interfaces/`:
 
   ```yaml
-  - uses: Rajveerx11/proof-of-work/proofofwork/interfaces@v0.2.0
+  - uses: Rajveerx11/proof-of-work/proofofwork/interfaces@v0.3.0
     with:
       mutation: "false"   # optional: also run mutation testing (slower)
   ```
 
-  In the unreleased source the Action installs the gate in its own environment and runs your tests
+  The Action installs the gate in its own environment and runs your tests
   with your project's Python and `node_modules`. Install the project's test dependencies first:
 
   ```yaml
@@ -156,22 +163,22 @@ Source-tree flags include `--staged`, `--base <ref>`, `--suite-base <reviewed-re
 `--measure-base-coverage`, `--coverage-policy required|test-only`,
 `--integrity-policy strict|advisory`, `--no-replay`, `--no-tests`, `--mutation`,
 `--update-baseline`, `--json`, `--judge` and `--db <path>`. Run `check --help` on
-**your installed revision**; not all source flags exist in v0.2.0.
+**your installed revision**; not all flags exist in v0.2.0.
 `--include-untracked` adds new files to analysis. `--suites-file <path>` loads suites
 from an operator-supplied file.
 
-In the unreleased source, `--base` selects the reviewed policy commit. Detectors
+`--base` selects the reviewed policy commit. Detectors
 compare against its unique merge base with `HEAD`, so a branch behind main no
 longer appears to delete tests added only on main. Shallow checkouts work when
 the commits match or Git can show that one is an ancestor of the other. For
 diverged tips, use full history (`fetch-depth: 0`). If both sides changed a path
 differently, merge or rebase and rerun. Check the proposed merge separately.
 
-**Unreleased source-tree hardening:** checks now default to `--coverage-policy required`
+**Since v0.3.0** checks default to `--coverage-policy required`
 and `--integrity-policy strict`. Required coverage blocks missing/stale/invalid reports
 and missing or incompatible trusted baselines. Strict integrity blocks recognized
 skip/focus additions, removed/weakened assertions, and loss of default test discovery.
-These changes are not included in the `v0.2.0` tag shown above. See
+See
 [coverage policy and migration](docs/coverage-policy.md) and
 [integrity policy and heuristic limits](docs/integrity-policy.md).
 
@@ -394,10 +401,10 @@ process containment.
 
 ## The tamper-evident log
 
-Every run is appended to a hash-chained SQLite log
-(`entry_hash = SHA256(prev_hash || canonical(envelope))`) whose head is signed with an
-Ed25519 key. Each entry is an in-toto/DSSE attestation of the changeset and verdict. Verify
-it any time:
+Every verdict is appended to a hash-chained SQLite log. Each `entry_hash` is the SHA-256 of the
+previous hash, a version marker, the time and the canonical envelope, and is signed with an Ed25519
+key. The envelope describes the changeset and verdict in a form that can be wrapped in DSSE; it is not
+a complete DSSE attestation. Verify the log any time:
 
 ```bash
 proof-of-work verify-log        # recomputes the chain and checks the signed head
@@ -434,7 +441,7 @@ A strong filter, not an oracle:
   cheat corpus and promotes a rule only when it catches a missed cheat with zero false
   positives on the clean corpus (add-only; rollback is `git revert`). This is not online
   learning from arbitrary production traffic or a measured catch-rate on unknown cheats.
-- **Merged, unreleased hardening:** required coverage, strict integrity, reviewed
+- **Hardening in v0.3.0:** original-test replay, required coverage, strict integrity, reviewed
   configured suites and experimental Docker API; acceptance gaps remain in the
   [status report](docs/production-hardening-status.md).
 - **Deferred:** MCP tool, hosted microVM service, keyless/publicly anchored signing and

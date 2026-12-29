@@ -100,12 +100,16 @@ jobs:
     name: build and validate distributions
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      SOURCE_DATE_EPOCH: "1580601600" # scripts/release_evidence.py builds with the same time stamp
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # release evidence names an earlier commit
       - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.12"
           python-version: "3.12"
       - name: Verify lock consistency
         run: uv lock --check
@@ -113,6 +117,13 @@ jobs:
         run: uv build
       - name: Smoke-test the built wheel outside the checkout
         run: bash .github/scripts/smoke-wheel.sh
+      # Find out before the tag, on the runner that builds the release, that the evidence fits.
+      - name: Verify release evidence that this change adds
+        run: |
+          evidence="reports/v$(uv version --short)"
+          if ! git diff --quiet HEAD^1 HEAD -- "$evidence"; then
+            uv run --frozen --no-dev python scripts/release_evidence.py verify "$evidence/results.json" dist
+          fi
       # Release consumes these exact tested distributions from this reusable workflow.
       - uses: actions/upload-artifact@v7
         with:

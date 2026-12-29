@@ -5,7 +5,9 @@ this checkout. Real collector tests deliberately do not synthesize base_commit.
 """
 from __future__ import annotations
 
+import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +16,8 @@ import pytest
 
 from proofofwork import engine, log
 from proofofwork.core import detector, gitdiff, runner
+from proofofwork.core.budget import BudgetExceeded
+from proofofwork.core.detector import coverage_delta
 from proofofwork.core.detector.coverage_delta import METRIC
 from proofofwork.core.sandbox import RunOutput
 from proofofwork.types import Severity, TestResult
@@ -286,6 +290,75 @@ def test_bootstrap_rollback_preserves_concurrently_changed_identity(monkeypatch,
     verdict = engine.check(str(tmp_path), update_baseline=True)
     assert not verdict.passed and verdict.coverage_status == "not-verified"
     assert json.loads(path.read_text()) == payload(80, ["js"])
+
+
+@pytest.mark.parametrize("error", [gitdiff.GitError("git was stopped"), BudgetExceeded()])
+def test_a_staged_bootstrap_that_fails_midway_leaves_no_trusted_floor(monkeypatch, tmp_path, error):
+    repo(tmp_path)
+    path = tmp_path / ".git/proofofwork/baseline.json"
+    monkeypatch.setattr(runner, "run_tests", lambda *a, **k: result(80))
+
+    def then_fail(function):
+        def call(*args, **kwargs):
+            if path.exists():
+                raise error
+            return function(*args, **kwargs)
+        return call
+
+    monkeypatch.setattr(gitdiff, "_git_with_input", then_fail(gitdiff._git_with_input))
+    if isinstance(error, BudgetExceeded):
+        monkeypatch.setattr(engine.budget, "checkpoint", then_fail(engine.budget.checkpoint))
+    verdict = engine.check(str(tmp_path), staged=True, update_baseline=True)
+    assert path.exists() == verdict.passed == bool(verdict.entry_hash)
+    assert verdict.passed != isinstance(error, BudgetExceeded)
+
+
+@pytest.mark.parametrize("step", ["dump", "close", "link"])
+def test_a_baseline_that_cannot_be_written_completely_does_not_appear(monkeypatch, tmp_path, step):
+    repo(tmp_path)
+    folder = tmp_path / ".git/proofofwork"
+    monkeypatch.setattr(runner, "run_tests", lambda *a, **k: result(80))
+
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    class File(io.TextIOWrapper):
+        def close(self):
+            super().close()
+            full()
+
+    def create(path, mode="r", encoding=None):
+        return File(io.FileIO(path, mode), encoding=encoding) if mode == "x" else open(path, mode, encoding=encoding)
+
+    with monkeypatch.context() as patch:
+        if step == "dump":
+            patch.setattr(coverage_delta.json, "dump", lambda data, f: (f.write('{"cov'), full()))
+        elif step == "link":
+            link = os.link
+            patch.setattr(os, "link", lambda source, target: full() if str(target).endswith("baseline.json")
+                          else link(source, target))
+        else:
+            patch.setattr(coverage_delta, "open", create, raising=False)
+        assert not engine.check(str(tmp_path), staged=True, update_baseline=True).passed
+    assert not list(folder.glob("baseline.json*"))
+    assert engine.check(str(tmp_path), staged=True, update_baseline=True).passed
+
+
+def test_a_deadline_during_the_commit_cannot_contradict_the_signed_entry(monkeypatch, tmp_path):
+    repo(tmp_path)
+    monkeypatch.setattr(runner, "run_tests", lambda *a, **k: result(80))
+    write = log.record
+
+    def slow(*args):
+        head = write(*args)
+        engine.budget._deadline.set(0)
+        return head
+
+    monkeypatch.setattr(log, "record", slow)
+    verdict = engine.check(str(tmp_path), update_baseline=True)
+    db = str(tmp_path / ".proofofwork/log.db")
+    assert verdict.passed and log.verify_log(db, verdict.entry_hash)
+    assert (tmp_path / ".proofofwork/baseline.json").exists()
 
 
 def test_actual_required_python_gate_positive_and_negative(tmp_path):

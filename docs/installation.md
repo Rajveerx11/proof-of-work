@@ -2,10 +2,8 @@
 
 ## Choose the revision, not just the version label
 
-The latest published release is **v0.2.0**. The reviewed `main` branch contains
-**unreleased** coverage, integrity, configured-suite and Docker-backend hardening.
-The Neura hardening source version is `0.3.0`, still unreleased; the version alone
-cannot prove which source revision is installed. Installing source does not publish it.
+The latest release is **v0.3.0**. `main` can contain newer, unreleased changes under the same
+version number, so the version alone cannot prove which source revision is installed.
 See the [current status](production-hardening-status.md) and [changelog](../CHANGELOG.md).
 
 For the published release:
@@ -18,23 +16,97 @@ The package is `proof-of-work-agent`; its command is `proof-of-work`. Python 3.1
 and Git are required. Runtime dependencies are cryptography and PyYAML. Test tools
 and the repository's own test dependencies must be provisioned separately.
 
+## Upgrade from v0.2.0
+
+**If you use the v0.2.0 Git hook, upgrade first.** That hook passes Git's own variables on to your tests.
+In a linked worktree, tests that run `git commit` then commit to your real repository, and each commit starts
+the hook again. The hook file only starts the `proof-of-work` that Git finds on `PATH`, so upgrade that one:
+run `proof-of-work check --help` in the shell you commit from. v0.3.0 lists `--measure-base-coverage`, and v0.2.0
+does not.
+
+| Change | What to do |
+| --- | --- |
+| A check without a trusted coverage baseline blocks. v0.2.0 only gave a notice. | In CI, add `--measure-base-coverage`. It compares with the base commit and writes nothing. For the hook, create a baseline once, with nothing staged or changed, with `proof-of-work check --staged --update-baseline`. |
+| A baseline from v0.2.0 (`{"coverage": ...}`) blocks as `coverage-incomparable`, also with `--measure-base-coverage`. | [Replace it once](#replace-a-v020-baseline). |
+| Weakened assertions, removed assertions or test functions, and new skips block when the detector recognizes them. v0.2.0 warned about some of them. Weaker CI checks are new findings. A removed parameter row of a test is not detected. | Review the finding. `--integrity-policy advisory` turns these findings into warnings. |
+| When a change edits tests in a pytest project, the original tests run too. | Expect up to three more test runs. `--no-replay` turns it off and records that. |
+| Exit code 3 means the gate could not finish. | Treat every code other than 0 as not verified. |
+| The Action uses the project's own Python and `node_modules`. | Install the project's dependencies before the Action step. |
+
+Existing evidence logs keep working: v0.3.0 verifies the old entries and continues the chain. Ordinary checks and
+staged checks, such as the hook, keep separate logs. `verify-log` reads the one in `.proofofwork/`. For the other one,
+run this at the top of the repository:
+
+```sh
+proof-of-work verify-log --db "$(git rev-parse --git-path proofofwork/log.db)"
+```
+
+### Replace a v0.2.0 baseline
+
+See which kind you have with `git ls-files .proofofwork/baseline.json`.
+
+**No output: the file is only on your computer.** Keep a copy, let the gate measure again, and compare the two
+numbers yourself. Do this with nothing staged or changed: the gate then measures every language in the project, not
+only the ones you are editing. The new one is kept inside `.git`, for the hook and other `--staged` checks:
+
+```sh
+mv .proofofwork/baseline.json baseline-v0.2.0.json
+proof-of-work check --staged --update-baseline
+```
+
+Checks without `--staged` do not read that one. If you run them without `--measure-base-coverage`, also create theirs
+with `proof-of-work check --update-baseline`.
+
+A new baseline and the keys of a new log both need a file system with hard links. If your repository is on one without
+them, such as exFAT, add `--measure-base-coverage` and `--db PATH`, where `PATH` is on a file system that has them. The
+Git hook cannot work in such a repository, because it needs a baseline there.
+
+**The path is printed: the file is committed.** A person does this once, in a new branch from a reviewed, clean main branch. The gate blocks these two commits,
+because it still finds the old baseline, so `--no-verify` skips the hook for them:
+
+```sh
+git rm .proofofwork/baseline.json
+git commit --no-verify -m "Remove the v0.2.0 coverage baseline"
+proof-of-work check --update-baseline
+git add -f .proofofwork/baseline.json
+git commit --no-verify -m "Add the v0.3.0 coverage baseline"
+```
+
+Compare the new number with the old one: it is measured again, so a person has to review it. CI blocks
+this one pull request for the same reason. Merge it after that review. Later changes are checked as usual.
+
+### Go back to v0.2.0
+
+v0.2.0 reports a log with v0.3.0 entries as tampered, because it does not know the new entry format.
+
+1. Stop everything that can start the gate: hooks, agents and CI jobs.
+2. Verify both logs with v0.3.0, as shown above.
+3. Move `log.db`, `log.key` and `log.pub` out of `.proofofwork/`, with any `log.db-wal`, `log.db-shm` or
+   `log.db-journal`. Do the same in the folder that `git rev-parse --git-path proofofwork` prints. If you pass
+   `--db`, use that file and its folder instead: `NAME`, `NAME-wal`, `NAME-shm`, `NAME-journal`, and the same two
+   key files. All logs in one folder share those keys and cannot be read or continued without them, so move every
+   log in that folder together. `log.key` can sign new entries, so keep it private.
+4. Install the exact version the way you installed v0.3.0: `python -m pip install proof-of-work-agent==0.2.0` in that
+   environment, or `uv tool install --force proof-of-work-agent==0.2.0`. Then run `proof-of-work check --help` in the
+   shell you commit from: v0.2.0 does not list `--measure-base-coverage`.
+5. Do not use its Git hook in a linked worktree. The hook bug above comes back with it.
+
 ## Recommended: reviewed checkout and locked environment
 
-The examples below reproduce the dated reviewed checkpoint
-`3612633823f777b8ad2cd605a15d477a2cdd7903`, not whichever commit a remote branch
-happens to point to later. For a newer installation, review the new revision and
-replace this SHA with its full immutable commit in every step and source requirement.
+The examples below use the `v0.3.0` tag. A tag can be moved, so compare the commit with the one that the
+[release page](https://github.com/Rajveerx11/proof-of-work/releases/tag/v0.3.0) shows, and use that full commit
+in your own scripts. Do not use the older checkpoint `3612633`: its Git hook still has the v0.2.0 bug.
 
 For a new checkout, pin the source **before installing dependencies**:
 
 ```sh
 git clone https://github.com/Rajveerx11/proof-of-work.git
 cd proof-of-work
-git checkout --detach --no-overwrite-ignore 3612633823f777b8ad2cd605a15d477a2cdd7903
+git checkout --detach --no-overwrite-ignore v0.3.0
 git rev-parse HEAD
 ```
 
-Compare the displayed HEAD with the exact reviewed SHA above. Stop on a mismatch.
+Compare the displayed HEAD with the commit on the release page. Stop on a mismatch.
 Only after that verification, install and run:
 
 ```sh
@@ -49,8 +121,8 @@ Preserve unrelated files; do not use reset, clean, forced checkout or automatic
 stashing to make synchronization succeed.
 
 ```sh
-git fetch origin
-git merge --ff-only --no-overwrite-ignore 3612633823f777b8ad2cd605a15d477a2cdd7903
+git fetch --tags origin
+git merge --ff-only --no-overwrite-ignore v0.3.0
 git rev-parse HEAD
 ```
 
@@ -95,15 +167,15 @@ Repeat with a new reviewed commit to upgrade; a pinned Git installation does not
 silently follow a moving branch. The dev extra supplies the pinned pytest/coverage
 and lint environment for this project. It does **not** install arbitrary consumer
 project dependencies. The Python runner uses the interpreter that launches the
-gate: a globally installed command cannot assume it can import another project's
-virtualenv. For other repositories, provision the gate and their test dependencies
-in the same trusted environment. JS/TS checks also need Node/npm and installed
+gate, unless `--test-python PATH` names the project's own one. For other repositories, pass
+that option, or provision the gate and their test dependencies in the same trusted
+environment. JS/TS checks also need Node/npm and installed
 Jest/Vitest coverage tooling; configured suites need reviewed external executables.
 
 Record the checkout SHA, `uv tool list`, and the installed distribution's
 `direct_url.json` Git `commit_id` when verifying a source install. An editable
 checkout installation instead records its local directory; use its Git SHA too.
-Do not rely solely on the `0.2.0` label or an old command already on PATH. Reopen
+Do not rely solely on the version label or an old command already on PATH. Reopen
 PowerShell after a PATH change, or use the executable under `uv tool dir --bin`.
 
 ## First check and trust boundary

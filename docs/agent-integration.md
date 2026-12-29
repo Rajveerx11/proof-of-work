@@ -1,6 +1,6 @@
 # Agent integration and check JSON schema
 
-This contract ships in the unreleased 0.3.0 source. It does not change v0.2.0.
+This contract starts with v0.3.0. v0.2.0 does not have it.
 
 ## Trust inputs and read-only Git
 

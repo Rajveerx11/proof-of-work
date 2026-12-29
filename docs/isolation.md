@@ -5,8 +5,8 @@ slice only supplies an explicit backend. The gate's `--sandbox docker` selection
 fails closed before Git or candidate execution because runner integration is unavailable.
 `eval run --untrusted` and `run_task(..., untrusted=True)` likewise reject before execution.
 Default `local` execution remains trusted
-and can access host files, environment and network. This backend is unreleased source
-functionality; see [installation](installation.md) and [current status](production-hardening-status.md).
+and can access host files, environment and network. This backend is experimental;
+see [installation](installation.md) and [current status](production-hardening-status.md).
 
 ## API and prerequisites
 

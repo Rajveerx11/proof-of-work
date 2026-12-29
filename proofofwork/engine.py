@@ -10,13 +10,13 @@ import json
 import os
 import shutil
 import stat
-import tempfile
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 from .core import budget
 from .core.budget import BudgetExceeded
+from .core.cancel import interrupt_guard, temporary_directory
 from .core.gitdiff import _Budget, _reparse, git_budget, own_trees, regular_chunks
 from .core.runner import test_python as project_interpreter
 from .core.sandbox import RequiredCommands, SandboxError
@@ -406,7 +406,6 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
     if run_tests and not configured and execution_allowed:
         from .core.detector.coverage_delta import (
             METRIC,
-            baseline_path,
             coverage_findings,
             coverage_identity,
             valid_coverage,
@@ -534,66 +533,65 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
     passed, reasons = _decide(findings, tests, require_tests=run_tests)
     if integrity_policy == "advisory":
         reasons.append("advisory integrity policy: high-risk warnings not escalated; no human approval claimed")
-    bootstrapped = None
-    if passed and update_baseline:
-        budget.checkpoint()
-        try:
-            identity = coverage_identity(tests)
-            baseline_measurements = _coverage_measurements(tests)
-            payload = write_baseline(root, bootstrap_coverage, staged=staged, identity=identity,
-                                     floors=baseline_measurements if len(identity) > 1 else None)
-            path = baseline_path(root, staged=staged)
-            bootstrapped = (path, os.stat(path).st_ino, payload)
-            coverage_baseline = bootstrap_coverage
-        except Exception as exc:  # noqa: BLE001 - bootstrap failures must fail closed
-            findings.append(Finding("baseline-bootstrap-error", Severity.BLOCK, str(exc)))
-            passed, reasons = _decide(findings, tests, require_tests=run_tests)
-    if coverage_policy == "test-only" and run_tests:
-        reasons.append("test-only: coverage NOT verified; no baseline comparison claimed")
-    if passed and run_tests and coverage_policy == "required" and not configured:
-        coverage_status = "verified"
-    verdict = Verdict(passed=passed, reasons=reasons, findings=findings, tests=tests,
-                      mutation=mutation, coverage_baseline=coverage_baseline, judge=judge_meta,
-                      coverage_policy=coverage_policy, integrity_policy=integrity_policy,
-                      execution_mode=execution_mode, coverage_status=coverage_status,
-                      coverage_baseline_source=baseline_source,
-                      base_commit=diff.base_commit, tool_error=tool_error,
-                      comparison_commit=diff.comparison_commit, candidate_commit=diff.candidate_commit,
-                      replay=replayed,
-                      python_environments=python_environments,
-                      coverage_baseline_measurements=baseline_measurements)
-
-    try:  # a passing signed verdict requires a durable log record
-        from .log import build_envelope, record
-        budget.checkpoint()
-        env = build_envelope(subject=_changeset_sha(diff), verdict=verdict)
-        budget.checkpoint()
-        verdict.entry_hash = record(env, db_path)
-        budget.checkpoint()
-    except Exception as e:  # noqa: BLE001 - never claim a signed pass without its log
-        if bootstrapped is not None:
-            # Do not keep a newly bootstrapped baseline after a failed gate log.
-            # Only remove our own unchanged file, never a concurrently replaced one.
-            path, inode, payload = bootstrapped
+    with interrupt_guard():  # a new baseline and its signed entry are written together or not at all
+        bootstrapped = []
+        if passed and update_baseline:
+            budget.checkpoint()
             try:
-                with open(path, encoding="utf-8") as f:
-                    unchanged = (os.fstat(f.fileno()).st_ino == inode
-                                 and json.load(f) == payload)
-                if unchanged:
-                    os.unlink(path)
-            except (OSError, ValueError):
-                pass
-        verdict.passed = False
-        verdict.coverage_status = "not-verified" if run_tests else "not-run"
-        verdict.entry_hash = ""
-        if isinstance(e, BudgetExceeded):
-            verdict.tool_error = str(e)
-            verdict.reasons = [str(e)]
-            return verdict
-        verdict.tool_error = verdict.tool_error or f"cannot record verdict: {e}"
-        verdict.reasons.append(f"BLOCK log-unavailable: {e}")
+                identity = coverage_identity(tests)
+                baseline_measurements = _coverage_measurements(tests)
+                write_baseline(root, bootstrap_coverage, staged=staged, identity=identity,
+                               floors=baseline_measurements if len(identity) > 1 else None, created=bootstrapped)
+                coverage_baseline = bootstrap_coverage
+            except Exception as exc:  # noqa: BLE001 - bootstrap failures must fail closed
+                findings.append(Finding("baseline-bootstrap-error", Severity.BLOCK, str(exc)))
+                passed, reasons = _decide(findings, tests, require_tests=run_tests)
+        if coverage_policy == "test-only" and run_tests:
+            reasons.append("test-only: coverage NOT verified; no baseline comparison claimed")
+        if passed and run_tests and coverage_policy == "required" and not configured:
+            coverage_status = "verified"
+        verdict = Verdict(passed=passed, reasons=reasons, findings=findings, tests=tests,
+                          mutation=mutation, coverage_baseline=coverage_baseline, judge=judge_meta,
+                          coverage_policy=coverage_policy, integrity_policy=integrity_policy,
+                          execution_mode=execution_mode, coverage_status=coverage_status,
+                          coverage_baseline_source=baseline_source,
+                          base_commit=diff.base_commit, tool_error=tool_error,
+                          comparison_commit=diff.comparison_commit, candidate_commit=diff.candidate_commit,
+                          replay=replayed,
+                          python_environments=python_environments,
+                          coverage_baseline_measurements=baseline_measurements)
 
-    return verdict
+        try:  # a passing signed verdict requires a durable log record
+            from .log import build_envelope, record
+            budget.checkpoint()
+            env = build_envelope(subject=_changeset_sha(diff), verdict=verdict)
+            budget.checkpoint()
+            # The commit in record() completes the check. A deadline after it cannot take a signed entry back.
+            verdict.entry_hash = record(env, db_path)
+        except Exception as e:  # noqa: BLE001 - never claim a signed pass without its log
+            if bootstrapped:
+                # Do not keep a newly bootstrapped baseline after a failed gate log.
+                # Only remove our own unchanged file, never a concurrently replaced one.
+                (path, inode, payload), = bootstrapped
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        unchanged = (os.fstat(f.fileno()).st_ino == inode
+                                     and json.load(f) == payload)
+                    if unchanged:
+                        os.unlink(path)
+                except (OSError, ValueError):
+                    pass
+            verdict.passed = False
+            verdict.coverage_status = "not-verified" if run_tests else "not-run"
+            verdict.entry_hash = ""
+            if isinstance(e, BudgetExceeded):
+                verdict.tool_error = str(e)
+                verdict.reasons = [str(e)]
+                return verdict
+            verdict.tool_error = verdict.tool_error or f"cannot record verdict: {e}"
+            verdict.reasons.append(f"BLOCK log-unavailable: {e}")
+
+        return verdict
 
 
 def _coverage_measurements(tests: TestResult) -> dict[str, float | None]:
@@ -1047,7 +1045,7 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool, populat
     """
     from .core.gitdiff import _git
 
-    with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
+    with temporary_directory(prefix="proofofwork-snapshot-") as directory:
         directory = os.path.realpath(directory)  # Git reports real paths, and on macOS this one is a link
         snapshot = os.path.join(directory, "tree")
         created = False
@@ -1060,8 +1058,9 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool, populat
                     tree = _proposed_tree(root, directory) if staged else ref
                     expected = _snapshot_paths(root, tree, budget)
                 options = ["--no-checkout"] if staged or populate else []
-                _git(root, "worktree", "add", "--detach", *options, snapshot, ref)
-                created = True
+                with interrupt_guard():
+                    _git(root, "worktree", "add", "--detach", *options, snapshot, ref)
+                    created = True
                 if populate:
                     populate(snapshot, budget)
                 elif staged:
@@ -1078,16 +1077,17 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool, populat
                 env = _staged_python_env(root, project, directory) if "python" in languages else None
             yield project, env
         finally:
-            own_trees.difference_update((snapshot, project))
-            if created or os.path.isfile(os.path.join(snapshot, ".git")):
-                try:
-                    _git(root, "worktree", "remove", "--force", snapshot)
-                except RuntimeError as remove_error:
-                    shutil.rmtree(snapshot, ignore_errors=True)
+            with interrupt_guard():
+                own_trees.difference_update((snapshot, project))
+                if created or os.path.isfile(os.path.join(snapshot, ".git")):
                     try:
                         _git(root, "worktree", "remove", "--force", snapshot)
-                    except RuntimeError:
-                        raise remove_error
+                    except RuntimeError as remove_error:
+                        shutil.rmtree(snapshot, ignore_errors=True)
+                        try:
+                            _git(root, "worktree", "remove", "--force", snapshot)
+                        except RuntimeError:
+                            raise remove_error
 
 
 def _staged_python_env(root: str, snapshot: str, directory: str) -> dict[str, str]:
