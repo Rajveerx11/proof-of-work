@@ -96,6 +96,12 @@ argv validation is not a sandbox. The local backend is still labelled
 `trusted-local`. That label does not attest Neura's external sandbox. Do not pass
 `--judge` in an offline integration. No new networking is introduced here.
 
+`check --test-python PATH` selects a separate virtual environment's Python for
+the built-in pytest, coverage and mutation runs, for the candidate and for a
+measured base. Pass the path inside the environment, keeping the interpreter
+symlink. The engine keeps its own interpreter. Configured suite commands are
+unchanged. Omit the option to use the engine's Python as before.
+
 ## Exit status
 
 | Code | Meaning |

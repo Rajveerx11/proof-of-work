@@ -37,6 +37,9 @@ the installed Git commit as well as the package version.
 - Local commands retain the last 64 KiB per stream and replace invalid UTF-8.
   The gate stops background children on exit, timeout, Ctrl+C, POSIX SIGTERM
   or SIGHUP, and Windows Ctrl+Break using process groups or Job Objects.
+- The required `gate` checks the proposed merge with the reviewed base engine
+  and separately with the candidate engine. Both must pass. See the
+  [rollout and review requirements](CONTRIBUTING.md#protected-self-check).
 - `check` attributes changes from the unique merge base with `HEAD` while keeping
   `--base` as the policy commit. JSON and signed evidence record both commits and
   candidate `HEAD`. Unproven ancestry and differing edits to the same path on

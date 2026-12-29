@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import tempfile
+from contextvars import ContextVar
 
 from ..types import TestResult
 from .sandbox import RunOutput, Sandbox
@@ -18,6 +19,10 @@ from .sandbox import RunOutput, Sandbox
 _TAIL = 2000  # chars of output kept for debugging
 # Read by pytest_reporter.py, which is never imported here because pytest is optional.
 _REPORT_PATH = "PROOFOFWORK_PYTEST_WITNESS"
+
+
+# The project's own interpreter for every built-in Python run of one check. None means the gate's.
+test_python: ContextVar[str | None] = ContextVar("test_python", default=None)
 
 
 def _tail(out: RunOutput) -> str:
@@ -52,8 +57,20 @@ def run_tests(sandbox: Sandbox, root: str, languages: set[str], *,
 
 
 # --- Python: pytest, coverage via coverage.py if present ---
+def project_python() -> tuple[str, dict[str, str]]:
+    """The interpreter for the project's tests, and the environment that activates it."""
+    python = test_python.get()
+    if not python:
+        return sys.executable, {}
+    scripts = os.path.dirname(python)
+    env = {"PATH": os.pathsep.join((scripts, os.environ.get("PATH", "")))}
+    if os.path.isfile(os.path.join(os.path.dirname(scripts), "pyvenv.cfg")):
+        env["VIRTUAL_ENV"] = os.path.dirname(scripts)
+    return python, env
+
+
 def _has_module(sandbox: Sandbox, root: str, mod: str, env: dict[str, str] | None = None) -> bool:
-    out = sandbox.run([sys.executable, "-c", f"import {mod}"], cwd=root, env=env, timeout=30)
+    out = sandbox.run([project_python()[0], "-c", f"import {mod}"], cwd=root, env=env, timeout=30)
     return out.code == 0
 
 
@@ -100,7 +117,8 @@ def _read_pytest_report(record: dict | None) -> tuple[bool, str, list[str]]:
 def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = None,
                 collect_coverage: bool = True) -> TestResult | None:
     root = os.path.abspath(root)
-    env = {**(env or {}), "COVERAGE_PROCESS_START": "", "COVERAGE_PROCESS_CONFIG": ""}
+    python, activated = project_python()
+    env = {**activated, **(env or {}), "COVERAGE_PROCESS_START": "", "COVERAGE_PROCESS_CONFIG": ""}
     if not _has_module(sandbox, root, "pytest", env):
         return None
     with tempfile.TemporaryDirectory(prefix="proofofwork-python-run-") as directory:
@@ -109,7 +127,7 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
         coverage = None
         detail = ""
         if not collect_coverage or not _has_module(sandbox, root, "coverage", env):
-            run = sandbox.run([sys.executable, *args], cwd=root, env=run_env)
+            run = sandbox.run([python, *args], cwd=root, env=run_env)
             detail = "\ncoverage NOT verified (test-only or missing instrumentation)"
         else:
             config = os.path.join(directory, "coverage.ini")
@@ -117,9 +135,9 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
                 f.write("[run]\n")
             cov_path = os.path.join(directory, "coverage.json")
             run_env["COVERAGE_FILE"] = os.path.join(directory, "data")
-            run = sandbox.run([sys.executable, "-m", "coverage", "run", "--rcfile", config,
+            run = sandbox.run([python, "-m", "coverage", "run", "--rcfile", config,
                                "--source", root, *args], cwd=root, env=run_env)
-            report = sandbox.run([sys.executable, "-m", "coverage", "json", "--rcfile", config,
+            report = sandbox.run([python, "-m", "coverage", "json", "--rcfile", config,
                                   "-o", cov_path], cwd=root, env=run_env, timeout=120)
             coverage = _read_coverage_json(cov_path) if report.code == 0 and not report.timed_out else None
             if coverage is None:

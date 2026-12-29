@@ -18,6 +18,7 @@ from pathlib import Path
 from .core import budget
 from .core.budget import BudgetExceeded
 from .core.gitdiff import _Budget, _reparse, git_budget, own_trees, regular_chunks
+from .core.runner import test_python as project_interpreter
 from .core.sandbox import RequiredCommands, SandboxError
 from .types import Diff, Finding, MutationResult, Severity, TestResult, Verdict
 
@@ -115,8 +116,10 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
           integrity_policy: str = "strict", sandbox_kind: str = "local",
           sandbox_image: str | None = None, measure_base_coverage: bool = False,
           include_untracked: bool = False, suites_file: str | None = None,
-          time_budget: int = budget.DEFAULT_SECONDS) -> Verdict:
+          time_budget: int = budget.DEFAULT_SECONDS,
+          test_python: str | None = None) -> Verdict:
     """Run the full gate against a changeset and return a fact-based Verdict."""
+    interpreter = project_interpreter.set(test_python)
     try:
         with budget.limit(time_budget):
             return _check(root, base_ref, staged, run_tests, run_mutation, use_judge,
@@ -129,6 +132,8 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
                        coverage_policy=coverage_policy, integrity_policy=integrity_policy,
                        execution_mode="trusted-local" if run_tests else "detector-only",
                        coverage_status="not-verified" if run_tests else "not-run")
+    finally:
+        project_interpreter.reset(interpreter)
 
 
 def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_baseline,

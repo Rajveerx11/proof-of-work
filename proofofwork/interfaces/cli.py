@@ -25,6 +25,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         include_untracked=args.include_untracked,
         staged=args.staged,
         run_tests=not args.no_tests,
+        test_python=args.test_python,
         run_mutation=args.mutation,
         use_judge=args.judge,
         update_baseline=args.update_baseline,
@@ -346,6 +347,8 @@ def _build_parser() -> argparse.ArgumentParser:
     c.add_argument("--include-untracked", action="store_true",
                    help="include non-ignored untracked files without writing Git metadata")
     c.add_argument("--no-tests", action="store_true", help="detector-only evidence; no test/coverage pass")
+    c.add_argument("--test-python", type=os.path.abspath,
+                   help="Python interpreter for candidate pytest and coverage subprocesses")
     c.add_argument("--measure-base-coverage", action="store_true",
                    help="measure a missing baseline at the frozen base with matching dependencies")
     c.add_argument("--coverage-policy", choices=("required", "test-only"), default="required",
