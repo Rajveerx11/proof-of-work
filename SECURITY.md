@@ -24,7 +24,7 @@ By design, the tool also:
 Trusted operators must protect the launcher, policy switches, reviewed base refs and
 signing authority outside candidate control. A local pre-commit hook alone is not an
 unskippable enforcement boundary. Required coverage and strict integrity are defaults
-since v0.3.0, not features of v0.2.0.
+on `main` (unreleased), not features of v0.2.0.
 For the difference between a release and a source install, see
 [installation](docs/installation.md) and [current hardening status](docs/production-hardening-status.md).
 

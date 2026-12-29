@@ -2,8 +2,9 @@
 
 ## Choose the revision, not just the version label
 
-The latest release is **v0.3.0**. `main` can contain newer, unreleased changes under the same
-version number, so the version alone cannot prove which source revision is installed.
+The latest release is **v0.2.0**. v0.3.0 is [on hold](production-hardening-status.md#why-v030-is-on-hold): it has no tag,
+release page or PyPI package yet, so the steps below that name it work only after its release. `main` already calls itself
+0.3.0, so the version alone cannot prove which source revision is installed.
 See the [current status](production-hardening-status.md) and [changelog](../CHANGELOG.md).
 
 For the published release:
@@ -93,20 +94,21 @@ v0.2.0 reports a log with v0.3.0 entries as tampered, because it does not know t
 
 ## Recommended: reviewed checkout and locked environment
 
-The examples below use the `v0.3.0` tag. A tag can be moved, so compare the commit with the one that the
-[release page](https://github.com/Rajveerx11/proof-of-work/releases/tag/v0.3.0) shows, and use that full commit
-in your own scripts. Do not use the older checkpoint `3612633`: its Git hook still has the v0.2.0 bug.
+Until v0.3.0 is released, choose a commit on [`main`](https://github.com/Rajveerx11/proof-of-work/commits/main), review it,
+and put its full hash in place of `FULL_SHA` below. Use that full hash
+in your own scripts. Commits before `86fa8f4`, such as the older checkpoint `3612633`, still have the v0.2.0 hook bug.
 
 For a new checkout, pin the source **before installing dependencies**:
 
 ```sh
 git clone https://github.com/Rajveerx11/proof-of-work.git
 cd proof-of-work
-git checkout --detach --no-overwrite-ignore v0.3.0
+git checkout --detach --no-overwrite-ignore FULL_SHA
 git rev-parse HEAD
 ```
 
-Compare the displayed HEAD with the commit on the release page. Stop on a mismatch.
+Compare the displayed HEAD with the hash you chose, and check that it has the hook fix:
+`git merge-base --is-ancestor 86fa8f4 HEAD && echo fixed` prints `fixed`. Stop if either is wrong.
 Only after that verification, install and run:
 
 ```sh
@@ -121,8 +123,8 @@ Preserve unrelated files; do not use reset, clean, forced checkout or automatic
 stashing to make synchronization succeed.
 
 ```sh
-git fetch --tags origin
-git merge --ff-only --no-overwrite-ignore v0.3.0
+git fetch origin
+git merge --ff-only --no-overwrite-ignore FULL_SHA
 git rev-parse HEAD
 ```
 

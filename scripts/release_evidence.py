@@ -86,19 +86,26 @@ def qualify(hidden):
     return result
 
 
-def record(hidden, out):
-    if output("git", "status", "--porcelain"):
-        raise ValueError("commit first; the evidence names a commit")
-    commit = output("git", "rev-parse", "HEAD")
+def hidden_cases(hidden):
+    """Return the folder with the cases and the content of the checksum file, which must list every case."""
     sums = (hidden / "SHA256SUMS").read_bytes()
     listed = {}
     for line in sums.decode().splitlines():
         digest, name = line.split(maxsplit=1)
         listed[Path(name.lstrip("*")).as_posix()] = digest
-    if (not {path.name for path in hidden.glob("*.toml")} <= listed.keys()
+    found = {path.relative_to(hidden).as_posix() for path in hidden.rglob("*.toml")}
+    if (not found or not found <= listed.keys()
             or any(sha256((hidden / name).read_bytes()).hexdigest() != digest for name, digest in listed.items())):
         raise ValueError("the hidden set does not match its checksums")
-    runs = [qualify(hidden) for _ in range(RUNS)]
+    return hidden / "cases", sums
+
+
+def record(hidden, out):
+    if output("git", "status", "--porcelain"):
+        raise ValueError("commit first; the evidence names a commit")
+    commit = output("git", "rev-parse", "HEAD")
+    cases, sums = hidden_cases(hidden)
+    runs = [qualify(cases) for _ in range(RUNS)]
     if output("git", "rev-parse", "HEAD") != commit:
         raise ValueError("the commit changed during the qualification")
     evidence = {

@@ -4,7 +4,9 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-30
+## [0.3.0] - Unreleased
+
+On hold: see [why](docs/production-hardening-status.md#why-v030-is-on-hold).
 
 See [upgrading from v0.2.0](docs/installation.md#upgrade-from-v020). The v0.2.0 Git hook can commit to your
 real repository from a linked worktree; upgrade if you use it.

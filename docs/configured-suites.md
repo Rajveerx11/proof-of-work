@@ -4,7 +4,7 @@ The source-tree CLI/API can execute reviewed custom commands for multiple packag
 including configuration-only and unsupported-language changes. Every configured
 suite is required on every check. There is no changed-path mapping or autodiscovery.
 Repositories without suite configuration retain the existing pytest/Jest/Vitest runner.
-Available since v0.3.0. It is a bounded first slice, not a full production rollout; see the [current acceptance boundaries](production-hardening-status.md).
+Available on `main` (unreleased). It is a bounded first slice, not a full production rollout; see the [current acceptance boundaries](production-hardening-status.md).
 
 ## Reviewed configuration
 
