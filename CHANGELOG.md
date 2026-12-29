@@ -54,6 +54,11 @@ the installed Git commit as well as the package version.
 
 ### Changed
 
+- `verify-log` only reads. It returns 0 for an intact log, 1 for a tampered or erased one and 3 when it cannot
+  be read. An empty log used to count as intact. `--expect-head HASH` also detects removed newest entries.
+- The gate refuses to add to a log that lost its entries or keys, and says how to recover, instead of starting
+  over silently. New entries also sign their time. Entries written by 0.2.0 still verify.
+- Signed evidence includes the framework, each suite's outcome, and what the original-test replay ran and found.
 - Local commands retain the last 64 KiB per stream and replace invalid UTF-8.
   The gate stops background children on exit, timeout, Ctrl+C, POSIX SIGTERM
   or SIGHUP, and Windows Ctrl+Break using process groups or Job Objects.

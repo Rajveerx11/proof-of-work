@@ -486,10 +486,11 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         budget.checkpoint()
         if replay:
             try:
-                replayed, replay_findings = _replay(root, diff, staged=staged)
+                replayed, replay_findings = _replay(
+                    root, diff, staged=staged, result=replayed)
                 findings.extend(replay_findings)
             except Exception as exc:  # noqa: BLE001 - replay that cannot finish proves nothing
-                replayed = {"status": "inconclusive", "commit": diff.comparison_commit}
+                replayed.update(status="inconclusive", commit=diff.comparison_commit)
                 tool_error = tool_error or f"original-test replay did not finish: {exc}"
                 findings.append(Finding("replay-error", Severity.BLOCK, tool_error))
         else:
@@ -670,7 +671,7 @@ def _copy_worktree(top: str, snapshot: str, budget) -> None:
             shutil.copy2(path, target, follow_symlinks=False)
 
 
-def _replay(root: str, diff: Diff, *, staged: bool) -> tuple[dict, list[Finding]]:
+def _replay(root: str, diff: Diff, *, staged: bool, result: dict) -> tuple[dict, list[Finding]]:
     """Run the original tests on the changed code, and on the original code when results need comparing."""
     from .core.gitdiff import _git, _git_with_input
     from .core.replay import is_clean, overlay, plan, regressions
@@ -681,15 +682,15 @@ def _replay(root: str, diff: Diff, *, staged: bool) -> tuple[dict, list[Finding]
     if not staged:
         changed |= _untracked(top)
     original = plan(root, diff.comparison_commit, changed, staged=staged)
-    result = {"status": "not-needed", "commit": original.commit,
-              "changed_inputs": list(original.changed[:100]), "regressions": [], "runs": 0}
+    # Keep the evidence collected so far if a later run is inconclusive.
+    result.update(status="not-needed", commit=original.commit, changed_inputs=list(original.changed[:100]),
+                  regressions=[], runs=0)
     if not original.changed:
         return result, []  # the suite that just passed is the original one
     if not original.restore:
         return {**result, "status": "no-original-tests"}, []
 
     def run(populate) -> tuple[dict | None, str]:
-        result["runs"] += 1
         def fill(snapshot, budget):
             populate(snapshot, budget)
             overlay(original, snapshot)
@@ -699,6 +700,7 @@ def _replay(root: str, diff: Diff, *, staged: bool) -> tuple[dict, list[Finding]
 
         with _snapshot(root, diff.candidate_commit, {"python"}, staged=staged, populate=fill) as (snapshot, env):
             config = os.path.relpath(original.config, original.prefix or ".")
+            result["runs"] += 1
             record, output = run_original_tests(RequiredCommands(), snapshot, config, env)
             if record:
                 record["tests"] = repository_tests(record, snapshot, original.prefix)

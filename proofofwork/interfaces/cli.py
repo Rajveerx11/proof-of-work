@@ -90,10 +90,16 @@ def _cmd_verify_log(args: argparse.Namespace) -> int:
     from .. import log
 
     db = args.db or os.path.join(args.root, ".proofofwork", "log.db")
-    if log.verify_chain(db):
+    intact = log.verify_log(db, args.expect_head)
+    if intact is None:
+        import sys
+        print("Cannot read log or log.pub. Close any writers and check the database, "
+              "signed entries and public key.", file=sys.stderr)
+        return 3
+    if intact:
         print("log intact ✓")
         return 0
-    print("LOG TAMPERED ✗")
+    print("Log tampered with, erased or different from expected head")
     return 1
 
 
@@ -382,6 +388,7 @@ def _build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser("verify-log", help="check the tamper-evident log chain")
     v.add_argument("--db", default=None)
     v.add_argument("--root", default=".")
+    v.add_argument("--expect-head", metavar="HASH", help="require this saved entry_hash as the latest row")
     v.set_defaults(func=_cmd_verify_log)
 
     e = sub.add_parser("eval", help="run a trusted local coding-agent benchmark")

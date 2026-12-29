@@ -137,6 +137,37 @@ parser errors write usage/error text to stderr without a JSON object and return 
 Treat every nonzero exit, missing/malformed JSON, signal termination or external
 timeout as failure. A failure may contain partial evidence, not a usable pass.
 
+## Verify the evidence log
+
+Keep the latest verdict's `entry_hash` outside the checkout and signing host.
+To require that exact head, run
+
+```sh
+proof-of-work verify-log --expect-head "$saved_entry_hash"
+```
+
+The default file is `.proofofwork/log.db` under `--root`. Use `--db PATH` to
+select another log. Verification reads only the database and adjacent `log.pub`.
+It never creates a database, journal or key.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The nonempty chain verifies and matches the expected head if supplied. |
+| 1 | The log is missing or empty, a link, digest or signature is invalid, or the head differs. |
+| 3 | Verification could not read a consistent database, decode an entry or load the public key. Stop writers and retry if a SQLite journal is pending. |
+
+Without an external head, deleting the newest rows can leave a valid prefix.
+An older saved hash also differs after a legitimate append. Protect the public
+key and saved hash independently. Anyone with the private key can sign a
+replacement history. New rows sign the stored timestamp through the entry
+hash. v0.2.0 rows still verify with their original hashes, which omit `ts`.
+
+Appending checks the last entry and its link to the preceding hash under a
+write lock. Use `verify-log` to check the whole history. If the keys are lost
+or mismatched, restore the matching database and key pair. To deliberately
+start over, stop writers and archive `log.db`, its SQLite sidecars, `log.key`
+and `log.pub` together in a secure location before running another check.
+
 ## JSON schema version 1
 
 `check --json` emits one object. All fields below are present. Consumers must
@@ -191,7 +222,11 @@ The `replay` object always has `status`:
 | `not-run` | Replay does not apply: no tests ran, they failed, or the project uses configured suites or only JavaScript. |
 
 When replay looked at the change it also has `commit`, `changed_inputs` and `regressions` (at most 100
-each) and `runs`, the number of extra test runs. The signed evidence holds `status` and `commit`.
+each) and `runs`, the number of extra test runs. An inconclusive replay retains
+the inputs and run count available when it stopped. The signed predicate binds
+all five fields, using empty lists, an empty commit and zero runs when absent.
+Unchanged inputs need zero extra runs. A clean replay needs one. A comparison
+and confirmation can bring the total to three extra runs.
 
 The test-result object has:
 
@@ -210,6 +245,14 @@ The test-result object has:
 Configured outcomes include `passed`, `failed`, `timeout`, `unknown`, `unavailable`
 and `interrupted`. Empty strings, nulls and empty arrays are intentional absence
 values. They do not establish successful verification.
+
+The signed predicate also binds the gate's `tool_version`, both policies,
+`framework`, `tests_passed`, `suite_base`, required and executed suite IDs,
+and each suite's `id`, `outcome` and `exit_code`. It excludes raw output.
+The signed lists of suite IDs, outcomes and `cheats_caught` show up to 100
+items each. If any suite list exceeds 100, `suites_sha256` covers the full
+object with keys `required_suites`, `executed_suites` and `suites`, with raw
+output omitted, encoded as sorted, compact ASCII JSON.
 
 ## Collection and preparation limits
 

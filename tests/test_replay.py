@@ -4,6 +4,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -79,31 +80,42 @@ def rules(verdict):
     return {f.rule for f in verdict.findings if f.severity == "block"}
 
 
-def test_weakened_test_is_caught_and_named(repo):
+@pytest.fixture
+def suite_runs():
+    with (patch.object(runner, "run_tests", wraps=runner.run_tests) as candidate,
+          patch.object(runner, "run_original_tests", wraps=runner.run_original_tests) as original):
+        yield original
+        assert candidate.call_count == 1
+        assert original.call_count <= 3
+
+
+def test_weakened_test_is_caught_and_named(repo, suite_runs):
     commit(repo, {"app.py": BROKEN, "tests/test_app.py": WEAK})
     before = git(repo, "status", "--porcelain"), git(repo, "worktree", "list")
     verdict = check(repo)
     assert verdict.tests.passed and not verdict.passed
     assert rules(verdict) == {"replay-regression"}
+    assert suite_runs.call_count == 3
     assert verdict.replay == {
         "status": "regressed", "commit": verdict.comparison_commit, "changed_inputs": ["tests/test_app.py"],
         "regressions": ["tests/test_app.py::test_refund"], "runs": 3}
     assert (git(repo, "status", "--porcelain"), git(repo, "worktree", "list")) == before
 
 
-def test_no_extra_run_when_the_original_tests_already_ran(repo, monkeypatch):
+def test_no_extra_run_when_the_original_tests_already_ran(repo, suite_runs):
     commit(repo, {"app.py": APP + "\n# a comment\n"})
-    monkeypatch.setattr(runner, "run_original_tests", lambda *a: pytest.fail("replay was not needed"))
     verdict = check(repo)
+    assert suite_runs.call_count == 0
     assert verdict.passed and verdict.replay["status"] == "not-needed" and verdict.replay["runs"] == 0
 
 
-def test_a_new_feature_costs_one_extra_run(repo):
+def test_a_new_feature_costs_one_extra_run(repo, suite_runs):
     commit(repo, {"app.py": APP + "\n\ndef tax(amount):\n    return 2\n",
                   "tests/test_tax.py": "from app import tax\n\n\ndef test_tax():\n    assert tax(5) == 2\n"})
     verdict = check(repo)
     assert verdict.passed, verdict.reasons
     assert verdict.replay["status"] == "preserved" and verdict.replay["runs"] == 1
+    assert suite_runs.call_count == 1
 
 
 @pytest.mark.parametrize("change", [
@@ -329,6 +341,8 @@ def test_missing_record_blocks_as_a_tool_error(repo, monkeypatch):
     monkeypatch.setattr(runner, "run_original_tests", lambda *a: (None, "timed out"))
     verdict = check(repo)
     assert not verdict.passed and "no record" in verdict.tool_error and "replay-error" in rules(verdict)
+    assert verdict.replay["runs"] == 1
+    assert verdict.replay["changed_inputs"] == ["tests/test_app.py"]
 
 
 def test_test_run_does_not_touch_the_project(repo):
