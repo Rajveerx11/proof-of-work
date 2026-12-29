@@ -10,6 +10,9 @@ the installed Git commit as well as the package version.
 
 ### Added
 
+- Pytest retention: after a preserved replay the gate compares the passing tests with the original ones,
+  and follows assertions, mock calls and exception checks across test splits, merges and renames. Strict
+  mode also blocks lost loop or parameter cases. See [integrity checks](docs/integrity-policy.md).
 - [Integrity checks](docs/integrity-policy.md) for changes outside the tests. Strict mode blocks required
   CI commands that are dropped, filtered or made optional, lower effective coverage floors, new coverage
   exclusions for product code, and new product branches that behave differently under test.

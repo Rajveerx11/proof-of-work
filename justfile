@@ -43,7 +43,7 @@ whitespace:
 
 # These run beside the gate, so they leave the shared pytest cache alone
 test:
-    uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider -n 4
+    uv run --frozen --no-sync python -m pytest -q -p no:cacheprovider -n 4 tests integration/test_retention_matrix.py
 
 # Score the gate against labeled cheating and honest changes. The known gaps must match exactly.
 benchmark:

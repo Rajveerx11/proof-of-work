@@ -90,13 +90,14 @@ def _capture_coverage_baseline(root: str, diff: Diff, base_ref: str,
 
 
 def _execution_languages(diff: Diff) -> set[str]:
-    """Dependency-only root Python changes still require the Python suite.
+    """Dependency and pytest configuration changes still require the Python suite.
 
     Keep detector classifications tied to source syntax. Old paths matter when a
     manifest is removed or renamed; unrelated/nested TOML files are not inferred.
     """
     languages = diff.languages()
-    if any(path in {"pyproject.toml", "uv.lock"}
+    if any(path in {"pyproject.toml", "uv.lock", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+                    "setup.cfg", "tox.ini"}
            for file in diff.files for path in (file.path, file.old_path)):
         languages.add("python")
     return languages
@@ -124,6 +125,22 @@ def _reviewed_languages(root: str, commit: str) -> set[str]:
         if found:
             languages.add("js")
     return languages
+
+
+class _CandidateCommands(RequiredCommands):
+    """Keep the candidate node outcomes before the runner cleans up its private report."""
+
+    prefix = ""
+    outcomes = None
+
+    def run(self, *args, **kwargs):
+        from .core.runner import _REPORT_PATH, _load_record, repository_tests
+
+        output = super().run(*args, **kwargs)
+        path = (kwargs.get("env") or {}).get(_REPORT_PATH)
+        if path and (record := _load_record(path)):
+            self.outcomes = repository_tests(record, kwargs["cwd"], self.prefix)
+        return output
 
 
 def _missing_test_evidence(tests: TestResult) -> bool:
@@ -164,7 +181,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
            db_path, coverage_drop_threshold, extra_findings, suite_base, coverage_policy,
            integrity_policy, sandbox_kind, sandbox_image, measure_base_coverage,
            include_untracked, replay, suites_file):
-    from .core.detector import ALL_CHECKS, environment, policy
+    from .core.detector import ALL_CHECKS, environment, policy, retention
     from .core.gitdiff import GitError, _git, collect_diff
     from .core.runner import python_environment
 
@@ -356,10 +373,13 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
             execution_allowed = False
             findings.append(Finding("coverage-base-unavailable", Severity.BLOCK, str(exc)))
 
+    detector_start = len(findings)
+    modules = {}
     if diff.comparison_commit and execution_allowed:
         try:
             with git_budget(120):
                 findings.extend(policy.check(diff, root) + environment.inspect(diff, root))
+                modules = retention.inspect(diff, root)
         except Exception as exc:  # noqa: BLE001 - unreadable inputs cannot establish integrity
             execution_allowed = False
             tool_error = f"cannot compare integrity evidence; check changed files and retry: {exc}"
@@ -372,6 +392,8 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         except Exception as e:  # noqa: BLE001 - a broken check must never crash the gate
             findings.append(Finding(rule=f"check-error:{getattr(check_fn, '__name__', '?')}",
                                     severity=Severity.BLOCK, message=str(e)))
+
+    detector_end = len(findings)
 
     # Learned rules (grown by the self-improving loop) run alongside the built-ins but stay
     # out of ALL_CHECKS so that set remains the fixed, human-authored core.
@@ -415,6 +437,8 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         from .core.runner import run_tests as _run
 
         try:
+            commands = _CandidateCommands()
+            commands.prefix = _git(root, "rev-parse", "--show-prefix").strip() if diff.comparison_commit else ""
             if "base" in python_environments:
                 python_environments["candidate"] = python_environment(base=False)
                 if python_environments["candidate"] != python_environments["base"]:
@@ -424,10 +448,10 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
             if staged:
                 with _snapshot(root, diff.candidate_commit, execution_languages,
                                staged=True) as (snapshot, python_env):
-                    tests = _run(RequiredCommands(), snapshot, execution_languages,
+                    tests = _run(commands, snapshot, execution_languages,
                                  **({"python_env": python_env} if python_env else {}), **coverage_args)
             else:
-                tests = _run(RequiredCommands(), root, execution_languages, **coverage_args)
+                tests = _run(commands, root, execution_languages, **coverage_args)
             if _missing_test_evidence(tests):
                 tool_error = "missing test evidence; check test discovery and dependencies, then rerun"
                 findings.append(Finding("incomplete-evidence", Severity.BLOCK, tool_error))
@@ -486,8 +510,15 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         budget.checkpoint()
         if replay:
             try:
-                replayed, replay_findings = _replay(root, diff, staged=staged)
+                originals = set()
+                replayed, replay_findings = _replay(root, diff, staged=staged, originals=originals)
                 findings.extend(replay_findings)
+                if replayed["status"] == "preserved":
+                    detected = findings[detector_start:detector_end]
+                    with git_budget(120):
+                        modules |= retention.inspect(diff, root, originals | (commands.outcomes or {}).keys())
+                    findings[detector_start:detector_end] = retention.resolve(
+                        detected, modules, originals, commands.outcomes)
             except Exception as exc:  # noqa: BLE001 - replay that cannot finish proves nothing
                 replayed = {"status": "inconclusive", "commit": diff.comparison_commit}
                 tool_error = tool_error or f"original-test replay did not finish: {exc}"
@@ -670,7 +701,7 @@ def _copy_worktree(top: str, snapshot: str, budget) -> None:
             shutil.copy2(path, target, follow_symlinks=False)
 
 
-def _replay(root: str, diff: Diff, *, staged: bool) -> tuple[dict, list[Finding]]:
+def _replay(root: str, diff: Diff, *, staged: bool, originals: set[str]) -> tuple[dict, list[Finding]]:
     """Run the original tests on the changed code, and on the original code when results need comparing."""
     from .core.gitdiff import _git, _git_with_input
     from .core.replay import is_clean, overlay, plan, regressions
@@ -720,6 +751,7 @@ def _replay(root: str, diff: Diff, *, staged: bool) -> tuple[dict, list[Finding]
     replayed, output = run(changed_code)
     if replayed is None:
         raise ValueError("the original tests left no record on the changed code: " + output[-500:])
+    originals.update(node for node, outcome in replayed["tests"].items() if outcome == "passed")
     if is_clean(replayed):
         return {**result, "status": "preserved"}, []
     reference, output = run(original_code)
