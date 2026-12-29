@@ -67,16 +67,31 @@ package:
     uv build --clear
     bash .github/scripts/smoke-wheel.sh
 
-# Run Proof-of-Work on this branch against the current origin/main, whose coverage floor and policy apply
+# Check the committed tree with both the reviewed origin/main engine and this branch's engine
 gate:
     #!/usr/bin/env bash
     set -euo pipefail
-    base="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
-    if ! git merge-base --is-ancestor "$base" HEAD; then
-      echo "This branch is behind origin/main. Merge origin/main, then rerun." >&2
-      exit 1
+    export GIT_NO_REPLACE_OBJECTS=1
+    base="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" || exit 3
+    head="$(git rev-parse --verify HEAD)" || exit 3
+    if ! git cat-file -e "$base:scripts/protected_gate.py"; then
+      echo "Missing reviewed launcher. Land the launcher and CLI support on main first." >&2
+      exit 3
     fi
-    uv run --frozen --no-sync proof-of-work check --base "$base" --measure-base-coverage
+    dir="$(mktemp -d)" || exit 3
+    trap 'rm -rf "$dir"' EXIT
+    # A throwaway clone that borrows this clone's objects: no hooks, and nothing to unregister afterwards.
+    git clone --quiet --shared --no-checkout --template= . "$dir/reviewed" || exit 3
+    git -C "$dir/reviewed" checkout --quiet --detach "$base" || exit 3
+    python="$(uv python find --no-config --no-project --system --no-python-downloads 3.12)" || exit 3
+    launcher="$dir/reviewed/scripts/protected_gate.py"
+    # Put the pinned tools themselves on PATH. The gate and its tests refuse mise's shims.
+    tools=()
+    if command -v mise >/dev/null; then tools=(mise exec --); fi
+    protected=0 candidate=0
+    ${tools[@]+"${tools[@]}"} "$python" -I -S "$launcher" protected "$base" "$head" || protected=$?
+    ${tools[@]+"${tools[@]}"} "$python" -I -S "$launcher" candidate "$base" "$head" || candidate=$?
+    exit "$((protected > candidate ? protected : candidate))"
 
 # Scan this branch's history and tracked or staged changes for secrets (not untracked files)
 secrets:

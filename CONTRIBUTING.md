@@ -124,9 +124,9 @@ reproducible from facts alone. PRs that let the judge influence `passed` will be
 The required `gate` job checks GitHub's proposed merge commit (`github.sha`).
 It takes the launcher and enforcement flags from the reviewed PR base SHA.
 First it installs that engine outside the merge tree using the base's locked
-dependencies. A second step runs the candidate engine. **Both must pass.**
-Each run uses the candidate's own locked environment for pytest and coverage
-via [`--test-python`](docs/agent-integration.md). The job logs the engine commit,
+dependencies. It runs the tests in the candidate's own locked environment
+via [`--test-python`](docs/agent-integration.md). Then a plain `proof-of-work check`
+runs the candidate's own engine. **Both must pass.** The first step logs the engine commit,
 candidate commit and Git tree ID. A changed checkout or incomplete verdict
 returns 3. A completed negative verdict returns 1.
 
