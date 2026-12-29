@@ -5,7 +5,7 @@ default `required`, and record coverage policy/status, integrity policy and exec
 in JSON and the signed predicate. CLI flags are `--coverage-policy` and `--integrity-policy`;
 Action inputs are `coverage-policy` and `integrity-policy`. Strict integrity is enabled
 by default. Protect these selections in trusted CI configuration, not candidate inputs.
-These are the defaults since v0.3.0. Configured-suite completion (#27) and package-manager
+These are the defaults on `main` (unreleased). Configured-suite completion (#27) and package-manager
 provisioning (#31) stay separate; Docker gate routing is unavailable.
 
 ## Contracts and backward compatibility

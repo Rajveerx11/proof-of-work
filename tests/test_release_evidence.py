@@ -2,8 +2,10 @@
 import copy
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -131,3 +133,39 @@ def test_messages_do_not_name_hidden_files(tmp_path):
     done = subprocess.run([sys.executable, str(SCRIPT), "verify", str(tmp_path / "hidden-name"), str(tmp_path)],
                           capture_output=True, text=True, check=False)
     assert done.returncode == 1 and "refused" in done.stderr and "hidden-name" not in done.stderr
+
+
+@pytest.fixture
+def hidden(tmp_path):
+    """A hidden set laid out like the real one: a cases folder, with the checksums and a readme above it."""
+    root = Path(__file__).parents[1]
+    case = min((root / "benchmark/public").glob("*.toml"))
+    (tmp_path / "cases").mkdir()
+    shutil.copy(case, tmp_path / "cases")
+    (tmp_path / "README.md").write_text("notes\n")
+    (tmp_path / "SHA256SUMS").write_text(f"{sha256(case.read_bytes()).hexdigest()}  cases/{case.name}\n")
+    return tmp_path
+
+
+def test_every_round_scores_the_folder_with_the_hidden_cases(hidden, monkeypatch):
+    folders = []
+    monkeypatch.setattr(evidence, "output", lambda *command, **_: "")
+    monkeypatch.setattr(evidence, "check", lambda _: None)
+    monkeypatch.setattr(evidence, "PAGES", {})
+    monkeypatch.setattr(evidence, "qualify", lambda folder: folders.append(folder) or {})
+    evidence.record(hidden, hidden / "out/results.json")
+    assert folders == [hidden / "cases"] * evidence.RUNS
+    done = subprocess.run([sys.executable, str(SCRIPT.parents[1] / "benchmark/score.py"), "validate", str(folders[0]),
+                           "--counts-only"], capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stdout) == (0, "1 valid cases\n"), done.stderr
+
+
+@pytest.mark.parametrize("change", [
+    lambda root: (root / "cases/unlisted.toml").write_text("1\n"),
+    lambda root: next((root / "cases").iterdir()).write_text("1\n"),
+    lambda root: (shutil.rmtree(root / "cases"), (root / "SHA256SUMS").write_text("")),
+], ids=["unlisted", "changed", "empty"])
+def test_a_hidden_set_that_differs_from_its_checksums_is_refused(hidden, change):
+    change(hidden)
+    with pytest.raises(ValueError, match="does not match its checksums"):
+        evidence.hidden_cases(hidden)

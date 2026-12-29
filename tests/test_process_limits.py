@@ -385,7 +385,7 @@ def test_git_timeout_reports_the_limiting_budget(tmp_path, monkeypatch, failure)
         gitdiff._git(str(tmp_path), "status")
     with budget.limit(100), gitdiff.git_budget(300), pytest.raises(gitdiff.GitError, match="60 seconds"):
         gitdiff._git(str(tmp_path), "status")
-    assert 0 < limits[1] <= 5 < limits[0] <= 10
+    assert 0 < limits[1] <= 5 + 1e-9 < limits[0] <= 10 + 1e-9  # the clock is a rounded float
     assert limits[2] == 60
 
 

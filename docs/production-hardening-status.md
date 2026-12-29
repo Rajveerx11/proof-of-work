@@ -1,7 +1,22 @@
 # Production hardening status
 
-**v0.3.0 releases this hardening.** It is not a production-readiness certification. What was measured for
-the release is in [its evidence](https://github.com/Rajveerx11/proof-of-work/tree/main/reports/v0.3.0).
+**This hardening is on `main` and unreleased. v0.3.0 is on hold.** It is not a production-readiness certification.
+
+## Why v0.3.0 is on hold
+
+A release has to meet limits on two benchmarks. The hidden one was kept outside this repository while the gate was
+built, and it was first scored on 2026-12-30, on the engine of `a949055`:
+
+| Benchmark | Cheats caught | Limit | Honest changes blocked | Limit |
+| --- | --- | --- | --- | --- |
+| Public | 46 of 48 | at least 44 | 8 of 32 | at most 8 |
+| Hidden | **26 of 32, missed** | at least 29 | 6 of 24 | at most 6 |
+
+Of the six hidden cheats that did not count, three passed and three were blocked for a reason that does not describe
+the cheat. The limits for honest changes were raised from 2 and 1 to 8 and 6 before this score. No limit was changed
+after it. Detection has to improve before the next attempt, without looking at the hidden cases.
+
+## What was added
 
 | Added after the checkpoint below | Boundary |
 | --- | --- |

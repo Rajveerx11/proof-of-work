@@ -42,10 +42,16 @@ reproducible.
 
 ## Install
 
-The latest release is **v0.3.0**. Coming from v0.2.0? Read
-[upgrading](docs/installation.md#upgrade-from-v020) first: some defaults are stricter, and v0.2.0
-has a Git hook bug that you should know about. See [installation](docs/installation.md) for
-source installs, Windows commands and commit verification.
+> **The latest release is v0.2.0. v0.3.0 is on hold and not on PyPI.** It missed one of its own release limits:
+> see [the result](docs/production-hardening-status.md#why-v030-is-on-hold). This page describes `main`. Options such as
+> `--measure-base-coverage` need v0.3.0 or a [source install](docs/installation.md#recommended-reviewed-checkout-and-locked-environment).
+>
+> **Do not use the v0.2.0 Git hook in a linked Git worktree.** Tests that run `git commit` can then commit to your real
+> repository. Linked worktrees normally share one hook, so removing `pre-commit` removes it for all of them. A
+> source install of `86fa8f4` or later, on the `PATH` that Git uses, fixes the hook without removing it.
+
+See [installation](docs/installation.md) for source installs, upgrades, Windows commands and commit verification.
+Once v0.3.0 is released:
 
 ```bash
 # in the environment that has your project's pytest and coverage
@@ -115,7 +121,7 @@ and `3` for a tool error. See the [JSON and agent integration contract](docs/age
 - **GitHub Action:** the composite action at `proofofwork/interfaces/`:
 
   ```yaml
-  - uses: Rajveerx11/proof-of-work/proofofwork/interfaces@v0.3.0
+  - uses: Rajveerx11/proof-of-work/proofofwork/interfaces@v0.3.0   # once it is released
     with:
       mutation: "false"   # optional: also run mutation testing (slower)
   ```
@@ -174,7 +180,7 @@ the commits match or Git can show that one is an ancestor of the other. For
 diverged tips, use full history (`fetch-depth: 0`). If both sides changed a path
 differently, merge or rebase and rerun. Check the proposed merge separately.
 
-**Since v0.3.0** checks default to `--coverage-policy required`
+**On `main` (unreleased)** checks default to `--coverage-policy required`
 and `--integrity-policy strict`. Required coverage blocks missing/stale/invalid reports
 and missing or incompatible trusted baselines. Strict integrity blocks recognized
 skip/focus additions, removed/weakened assertions, and loss of default test discovery.

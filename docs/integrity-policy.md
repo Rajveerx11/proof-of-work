@@ -43,7 +43,7 @@ the existing detector behavior. A preserved `renamed-test` WARN is not promoted.
 The source-tree engine, CLI and composite Action now default to strict enforcement.
 Use `--integrity-policy strict|advisory` (CLI) or `integrity-policy` (Action input).
 The effective selection is recorded in JSON and signed evidence. This is the
-default since v0.3.0. Trusted CI must own mode selection and protect it from candidate changes.
+default on `main` (unreleased). Trusted CI must own mode selection and protect it from candidate changes.
 Advisory means warnings are not escalated; it is not a recorded override, approval authorization,
 or proof that a reviewer approved a particular change. Candidate repository files,
 PR-provided approval text, and inherited unvalidated environment flags must not
