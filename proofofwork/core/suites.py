@@ -171,6 +171,13 @@ def run_suites(sandbox: Sandbox, root: str, suites: list[dict], commit: str, *,
             if (tool_path.suffix.lower() in {".bat", ".cmd"}
                     or any(tool_path.is_relative_to(base.resolve()) for base in roots)):
                 raise ValueError("required native tool missing, batch wrapper, or candidate-controlled")
+            # The candidate's own files, such as mise.toml, tell a shim which program to start.
+            # On Windows a shim is a copy, not a link, so look at what is around it.
+            folder = lookup_path.parent
+            if (tool_path.stem.lower() in {"mise", "volta-shim"} or (folder / "volta-shim.exe").is_file()
+                    or [part.lower() for part in folder.parts[-2:]] == ["mise", "shims"]):
+                raise ValueError(f"{suite['argv'][0]} on PATH is a version manager's shim; put the directory of the "
+                                 "real tool first, for example with `mise exec -- proof-of-work check ...`")
             try:
                 output = sandbox.run([str(tool_path), *suite["argv"][1:]], cwd=str(cwd), env=env,
                                      timeout=budget.remaining(suite["timeout"]))

@@ -50,7 +50,9 @@ a nonempty array of strings, invoked with no shell. Its first item must name an 
 path, known shell, or Windows `.cmd`/`.bat` wrapper. The resolved executable is passed
 as an absolute path. Both its normalized lookup path and resolved target must be
 outside the candidate and source worktree; a candidate PATH junction to an external
-tool is not accepted. Use a
+tool is not accepted. A shim of mise or Volta is not accepted either, because the
+candidate's own files decide what it starts. Put the real tool first on PATH, for
+example with `mise exec -- proof-of-work check ...`. Use a
 native executable such as `node`/`node.exe`, not a Windows `npm.cmd` wrapper.
 Arguments themselves are reviewed command inputs, not a semantic confinement policy:
 interpreters and programs may access files, launch subprocesses or perform network I/O.
