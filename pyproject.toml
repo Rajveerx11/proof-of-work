@@ -45,8 +45,11 @@ dev = [
 proof-of-work = "proofofwork.interfaces.cli:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]  # the release checks that builds are identical
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/reports"]  # evidence is added after the qualified build
 
 [tool.hatch.build.targets.wheel]
 packages = ["proofofwork"]

@@ -10,12 +10,12 @@ import math
 import os
 import shutil
 import sys
-import tempfile
 from contextvars import ContextVar
 from pathlib import Path
 
 from ..types import TestResult
 from . import js_scripts
+from .cancel import temporary_directory
 from .sandbox import RequiredCommands, RunOutput, Sandbox, SandboxError
 
 _TAIL = 2000  # chars of output kept for debugging
@@ -87,7 +87,7 @@ from importlib.metadata import distributions
 packages = sorted((str(d.metadata['Name']), str(d.version)) for d in distributions())
 print(json.dumps({'version': platform.python_version(), 'distributions': packages}))
 """
-    with tempfile.TemporaryDirectory() as directory:
+    with temporary_directory() as directory:
         output = RequiredCommands().run([python, "-c", probe], cwd=directory, env=env, timeout=30)
     try:
         data = json.loads(output.stdout)
@@ -169,7 +169,7 @@ def run_original_tests(sandbox: Sandbox, root: str, config: str,
     root = os.path.abspath(root)
     python, activated = project_python()
     env = {**activated, **(env or {}), "COVERAGE_PROCESS_START": "", "COVERAGE_PROCESS_CONFIG": ""}
-    with tempfile.TemporaryDirectory(prefix="proofofwork-replay-run-") as directory:
+    with temporary_directory(prefix="proofofwork-replay-run-") as directory:
         module, path, run_env = _pytest_reporter(directory, env)
         # Run everything, so that one failure cannot hide the state of the other tests.
         # pytest starts from the directory of its settings, which can be above the checked one.
@@ -203,7 +203,7 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
     env = {**activated, **(env or {}), "COVERAGE_PROCESS_START": "", "COVERAGE_PROCESS_CONFIG": ""}
     if not _has_module(sandbox, root, "pytest", env):
         return None
-    with tempfile.TemporaryDirectory(prefix="proofofwork-python-run-") as directory:
+    with temporary_directory(prefix="proofofwork-python-run-") as directory:
         module, witness, run_env = _pytest_reporter(directory, env)
         args = ["-m", "pytest", "-q", "-p", module]
         coverage = None
@@ -350,7 +350,7 @@ def _run_js(sandbox: Sandbox, root: str, *, collect_coverage: bool = True) -> Te
             "Node.js is not on PATH; install it and rerun" if node is None else
             f"{framework} is not installed in node_modules; run npm ci or your package manager's locked "
             "install, then rerun (Yarn Plug'n'Play is not supported)"))
-    with tempfile.TemporaryDirectory(prefix="proofofwork-js-run-") as directory:
+    with temporary_directory(prefix="proofofwork-js-run-") as directory:
         witness = os.path.join(directory, "tests.json")
         cmd = [node, str(script), *(["run", "--reporter=json"] if framework == "vitest" else ["--json"])]
         cmd.extend((*starts[0], f"--outputFile={witness}"))

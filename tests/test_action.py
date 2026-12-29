@@ -156,6 +156,9 @@ def test_release_waits_for_supported_ci_and_reuses_its_distributions():
     ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))["jobs"]
     assert release["test"]["uses"] == "./.github/workflows/ci.yml"
     assert {"test", "release-metadata"} <= set(release["publish"]["needs"])
+    assert release["release-metadata"]["needs"] == "test"
+    checks = [step.get("run", "") for step in release["release-metadata"]["steps"]]
+    assert any("scripts/release_evidence.py publish" in check for check in checks)
     assert release["github-release"]["needs"] == "publish"
     assert {"ubuntu-latest", "windows-latest"} <= set(ci["test"]["strategy"]["matrix"]["os"])
     assert {"3.11", "3.12", "3.13", "3.14"} <= set(ci["test"]["strategy"]["matrix"]["python"])
@@ -167,6 +170,8 @@ def test_release_waits_for_supported_ci_and_reuses_its_distributions():
     upload = next(i for i, step in enumerate(steps)
                   if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert smoke < upload
+    assert "release_evidence.py verify" in steps[upload - 1]["run"]
+    assert ci["package"]["env"]["SOURCE_DATE_EPOCH"] in (root / "scripts/release_evidence.py").read_text(encoding="utf-8")
     artifact = steps[upload]["with"]["name"]
     for job in ("publish", "github-release"):
         download = next(step for step in release[job]["steps"]

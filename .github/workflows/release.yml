@@ -19,12 +19,14 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   release-metadata:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0  # the qualified commit and main
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
@@ -36,6 +38,14 @@ jobs:
           test -s "reports/${GITHUB_REF_NAME}/README.md"
           test -s "reports/${GITHUB_REF_NAME}/index.html"
           test -s "reports/${GITHUB_REF_NAME}/results.json"
+      - name: Verify release notes
+        run: test -s "RELEASE_NOTES_${GITHUB_REF_NAME}.md"
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Verify the qualified code and distributions
+        run: uv run --frozen python scripts/release_evidence.py publish "reports/${GITHUB_REF_NAME}/results.json" dist
 
   publish:
     needs: [test, release-metadata]
@@ -77,7 +87,7 @@ jobs:
       # Attach the same validated wheel and sdist that were attested and published.
       - name: Create GitHub Release with artifacts
         run: >-
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-file "RELEASE_NOTES_${GITHUB_REF_NAME}.md"
           dist/* "reports/${GITHUB_REF_NAME}/README.md"
           "reports/${GITHUB_REF_NAME}/index.html" "reports/${GITHUB_REF_NAME}/results.json"
         env:

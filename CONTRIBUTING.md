@@ -49,9 +49,20 @@ Node explicitly on both operating systems. See [installation and checkout
 synchronization](docs/installation.md) for upgrading an existing clone without
 replacing local baselines, signing state or unrelated work.
 
-CI also builds the wheel and source distribution and tests the installed wheel in
-a fresh environment outside the checkout. Tags run this same validation before
-the existing PyPI publishing and artifact-attestation steps.
+CI also builds the wheel and source distribution, installs each in a fresh environment
+outside the checkout, and lets it judge real changes. Tags run this same validation before
+publishing.
+
+### Releasing
+
+1. Merge a pull request with the version, changelog, `RELEASE_NOTES_vX.Y.Z.md` and docs. It is the release candidate.
+2. On that commit run `just qualify <hidden benchmark folder>`. It runs both benchmarks, the critical
+   mutations, the tests and the build three times, and writes `reports/vX.Y.Z/`.
+3. Merge a second pull request with only that folder. Its `build and validate distributions` check already
+   compares the evidence with the distributions that GitHub's runner builds, before anything is final. Nothing can
+   prove that the numbers were measured honestly: whoever merges this pull request vouches for them.
+4. Tag that commit. The release workflow refuses to publish when anything outside the folder changed since
+   the candidate, a threshold is missed, or the built distributions have other digests.
 
 Optional provider/container integration suites are separate from default pytest
 collection. Run [real JS provider tests](docs/coverage-policy.md#explicit-frozen-base-measurement)

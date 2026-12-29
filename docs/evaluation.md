@@ -1,10 +1,9 @@
 # Agent evaluation guide
 
-Proof of Work v0.2.0 evaluates trusted local coding agents against a versioned,
+Proof of Work evaluates trusted local coding agents against a versioned,
 deterministic corpus. It records facts from each run and can render a portable HTML
 comparison report. It does not provide a security sandbox or bundled agent rankings.
-The corpus/report contract originated in v0.2.0; current `main` also includes
-unreleased hardening. Follow [installation](installation.md) to select and verify
+The corpus/report contract originated in v0.2.0. Follow [installation](installation.md) to select and verify
 the intended revision. Published report snapshots remain historical evidence.
 
 ## Quick start

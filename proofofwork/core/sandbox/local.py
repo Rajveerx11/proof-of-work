@@ -11,9 +11,9 @@ import signal
 import subprocess
 import threading
 import time
-from contextlib import contextmanager
 
 from .. import budget
+from ..cancel import interrupt_guard
 from ..gitdiff import without_repository
 from . import RunOutput, SandboxError
 from ._windows import _WindowsJob, _wrapper_python_executable
@@ -31,39 +31,6 @@ except OSError as exc:
     raise SystemExit(127)
 raise SystemExit(code)
 """
-
-
-@contextmanager
-def _interrupt_guard():
-    """Defer cancellation until the command tree is gone, even during Popen."""
-    if threading.current_thread() is not threading.main_thread():
-        yield lambda: False
-        return
-    signals = ((signal.SIGINT, signal.SIGBREAK) if os.name == "nt" else
-               (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
-    pending = None
-
-    def record(signum, _frame):
-        nonlocal pending
-        if pending is None:
-            pending = signum
-
-    previous = {}
-    try:
-        for sig in signals:
-            if signal.getsignal(sig) != signal.SIG_IGN:
-                previous[sig] = signal.signal(sig, record)
-        yield lambda: pending is not None
-    finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-        if pending == signal.SIGINT:
-            raise KeyboardInterrupt
-        if pending is not None:
-            if os.name == "nt" and previous[pending] == signal.SIG_DFL:
-                # Return the normal console STATUS_CONTROL_C_EXIT as a signed int.
-                raise SystemExit(0xC000013A - 2**32)
-            signal.raise_signal(pending)
 
 
 class _Tail(threading.Thread):
@@ -96,7 +63,7 @@ class LocalSandbox:
 
     def run(self, cmd: list[str], cwd: str, env: dict | None = None,
             timeout: int = 600) -> RunOutput:
-        with _interrupt_guard() as interrupted:
+        with interrupt_guard() as interrupted:
             return self._run(cmd, cwd, env, timeout, interrupted)
 
     def _run(self, cmd, cwd, env, timeout, interrupted):

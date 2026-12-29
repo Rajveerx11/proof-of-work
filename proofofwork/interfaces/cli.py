@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 
 from ..core.budget import DEFAULT_SECONDS
+from ..core.cancel import clean_exit
 
 
+@clean_exit()
 def _cmd_check(args: argparse.Namespace) -> int:
     from .. import engine
 

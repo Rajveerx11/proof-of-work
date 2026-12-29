@@ -1,13 +1,19 @@
 # Production hardening status
 
-**Checkpoint: 2026-11-01, reviewed source `3612633`.** This is merged,
-**unreleased** hardening, not a production-readiness certification. The published
-release remains v0.2.0; installing that tag or PyPI package does not include all
-source-tree features described here. The Neura integration changes below set source
-package metadata to 0.3.0 without publishing it. Use the
-[installation guide](installation.md) to verify the source commit.
+**v0.3.0 releases this hardening.** It is not a production-readiness certification. What was measured for
+the release is in [its evidence](https://github.com/Rajveerx11/proof-of-work/tree/main/reports/v0.3.0).
 
-## Unreleased Neura integration changes (2026-11-14)
+| Added after the checkpoint below | Boundary |
+| --- | --- |
+| [Original-test replay](original-test-replay.md) | pytest only. Renaming, splitting or merging tests can still block for review. Known limits are listed there and in [integrity](integrity-policy.md). |
+| One time budget, bounded output, and the processes a command started are stopped with it | Trusted-local execution. It is not a sandbox. On Linux and macOS, a process that leaves its [process group](agent-integration.md) can escape this. |
+| The Action tested on separate Python and Jest projects, on Linux and Windows | One package per step, no Yarn Plug'n'Play ([#88](https://github.com/Rajveerx11/proof-of-work/issues/88)) |
+| Pull requests here are judged by the engine of their base commit | GitHub takes workflow files from the pull request, so changes to them need a person |
+| A log that fails safely, with `--expect-head` | Whoever holds the private key can sign a new history |
+
+The rest of this page is the older checkpoint of 2026-11-01, reviewed source `3612633`, kept as it was written.
+
+## Neura integration changes (2026-11-14)
 
 The [agent integration contract](agent-integration.md) adds optional analysis of
 untracked files without index writes, external suites, versioned JSON and

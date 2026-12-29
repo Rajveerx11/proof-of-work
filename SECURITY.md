@@ -24,7 +24,7 @@ By design, the tool also:
 Trusted operators must protect the launcher, policy switches, reviewed base refs and
 signing authority outside candidate control. A local pre-commit hook alone is not an
 unskippable enforcement boundary. Required coverage and strict integrity are defaults
-on current source, not features retroactively added to the published v0.2.0 artifact.
+since v0.3.0, not features of v0.2.0.
 For the difference between a release and a source install, see
 [installation](docs/installation.md) and [current hardening status](docs/production-hardening-status.md).
 
@@ -44,6 +44,6 @@ public disclosure.
 
 Pre-1.0, security reports are accepted for the latest published release and current
 `main`; these are different revisions. Report the exact package/source commit,
-platform, execution mode and policy selections. Source hardening is unreleased and
+platform, execution mode and policy selections. v0.3.0 hardening
 is not a production-readiness certification. Once 1.0 lands, this section will list
 the maintained lines.
