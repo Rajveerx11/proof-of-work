@@ -418,6 +418,7 @@ def test_pyproject_without_frozen_uv_lock_requires_independent_provisioning(tmp_
 
 @pytest.mark.parametrize('source,allowed', [
     ('{registry="https://pypi.org/simple"}', True), ('{editable="."}', True),
+    ('{virtual="."}', True), ('{virtual="helper"}', False),
     ('{editable="helper"}', False), ('{directory="helper"}', False),
     ('{path="helper.whl"}', False), ('{registry="file:./wheels"}', False),
 ])

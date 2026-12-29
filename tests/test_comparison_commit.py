@@ -267,9 +267,9 @@ def run_action(root, policy):
     from test_action import _BASH
     from test_manager_integration import action_script
 
-    script = (f"GITHUB_EVENT_NAME=pull_request\nPR_BASE_SHA={policy}\n"
+    script = (f"GITHUB_EVENT_NAME=pull_request\nPR_BASE_SHA={policy}\nGATE=proof-of-work\nPROJECT_PYTHON=python\n"
               "MUTATION=false\nCOVERAGE_POLICY=required\nINTEGRITY_POLICY=strict\n"
-              'proof-of-work() { test "$3" = "$PR_BASE_SHA"; }\n' + action_script()["run"])
+              'proof-of-work() { test "$6" = "$PR_BASE_SHA"; }\n' + action_script()["run"])
     subprocess.run([_BASH, "-e", "-s"], cwd=root, input=script, text=True, check=True)
 
 

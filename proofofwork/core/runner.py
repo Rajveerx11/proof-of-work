@@ -12,8 +12,10 @@ import shutil
 import sys
 import tempfile
 from contextvars import ContextVar
+from pathlib import Path
 
 from ..types import TestResult
+from . import js_scripts
 from .sandbox import RunOutput, Sandbox
 
 _TAIL = 2000  # chars of output kept for debugging
@@ -50,9 +52,12 @@ def run_tests(sandbox: Sandbox, root: str, languages: set[str], *,
                           framework=f"{py.framework}+{js.framework}", failed_tests=py.failed_tests,
                           raw=f"Python: {py.raw}\nJS/TS: {js.raw}")
     if python:
-        return _run_python(sandbox, root, env=python_env, **coverage_args) or TestResult(ran=False)
+        return _run_python(sandbox, root, env=python_env, **coverage_args) or TestResult(ran=False, raw=(
+            "pytest is missing from the Python that runs the tests; install the project's test dependencies there, "
+            "or pass --test-python, then rerun"))
     if javascript:
-        return _run_js(sandbox, root, **coverage_args) or TestResult(ran=False)
+        return _run_js(sandbox, root, **coverage_args) or TestResult(ran=False, raw=(
+            "package.json names neither Jest nor Vitest; add one, or configure a test suite"))
     return TestResult(ran=False)
 
 
@@ -186,22 +191,73 @@ def _read_coverage_json(path: str) -> float | None:
 
 
 # --- JS/TS: vitest / jest ---
+def _js_frameworks(root: str, package: dict) -> dict[str, list[tuple[str, ...]]]:
+    """The runners that the first conclusive place names, with the settings of each different start."""
+    deps = [*package.get("dependencies", {}), *package.get("devDependencies", {})]
+    scripts = package.get("scripts", {})
+    if found := js_scripts.started(scripts):
+        return found
+    for place in (deps, js_scripts.named(scripts)):
+        if names := [name for name in js_scripts.RUNNERS if name in place]:
+            return {name: [()] for name in names}
+    # A wrapper such as react-scripts brings its own runner, which only a plugin's name gives away.
+    words = " ".join((*deps, *scripts.values()))
+    return {name: [()] for name in js_scripts.RUNNERS if name in words and _js_entry(root, name)}
+
+
+def _js_folders(root: str):
+    """The checked directory and its parents, up to the repository top."""
+    for folder in (Path(root).resolve(), *Path(root).resolve().parents):
+        yield folder
+        if (folder / ".git").exists():
+            return
+
+
+def _js_entry(root: str, framework: str) -> Path | None:
+    """The installed runner's own script, looked up the way Node does it. Nothing is downloaded."""
+    for folder in _js_folders(root):
+        package = folder / "node_modules" / framework
+        try:
+            entry = json.loads((package / "package.json").read_text(encoding="utf-8"))["bin"]
+            script = (package / (entry if isinstance(entry, str) else entry[framework])).resolve()
+            return script if script.is_relative_to(package.resolve()) and script.is_file() else None
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    return None
+
+
 def _run_js(sandbox: Sandbox, root: str, *, collect_coverage: bool = True) -> TestResult | None:
     try:
         with open(os.path.join(root, "package.json"), encoding="utf-8") as f:
             pkg = json.load(f)
-        deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
-        blob = " ".join(deps) + " " + " ".join(pkg.get("scripts", {}).values())
+        frameworks = _js_frameworks(root, pkg)
+    except js_scripts.UnknownScript as exc:
+        return TestResult(ran=False, framework="js", raw=(
+            f"cannot tell which suite the test script runs: {exc}; configure a test suite"))
     except (OSError, ValueError, TypeError, AttributeError):
         return None
-    framework = "vitest" if "vitest" in blob else "jest" if "jest" in blob else None
-    if framework is None:
+    if not frameworks:
         return None
+    framework, starts = "+".join(frameworks), next(iter(frameworks.values()))
+    if len(frameworks) > 1:
+        return TestResult(ran=False, framework=framework, raw=(
+            "package.json names both Vitest and Jest; name the one to run in the test script, "
+            "or configure a test suite for each"))
+    if len(starts) > 1:
+        return TestResult(ran=False, framework=framework, raw=(
+            f"the test script starts {framework} with different settings; configure a test suite for each"))
+    script, node = _js_entry(root, framework), shutil.which("node")
+    if script is None or node is None:
+        return TestResult(ran=False, framework=framework, raw=(
+            "Node.js is not on PATH; install it and rerun" if node is None else
+            f"{framework} is not installed in node_modules; run npm ci or your package manager's locked "
+            "install, then rerun (Yarn Plug'n'Play is not supported)"))
     with tempfile.TemporaryDirectory(prefix="proofofwork-js-run-") as directory:
         witness = os.path.join(directory, "tests.json")
-        cmd = (["npx", "--no-install", "vitest", "run", "--reporter=json"] if framework == "vitest"
-               else ["npx", "--no-install", "jest", "--json"])
-        cmd.append(f"--outputFile={witness}")
+        cmd = [node, str(script), *(["run", "--reporter=json"] if framework == "vitest" else ["--json"])]
+        cmd.extend((*starts[0], f"--outputFile={witness}"))
         if collect_coverage:
             cmd.extend(["--coverage", "--coverage.reporter=json-summary",
                         f"--coverage.reportsDirectory={directory}"] if framework == "vitest" else
@@ -209,7 +265,9 @@ def _run_js(sandbox: Sandbox, root: str, *, collect_coverage: bool = True) -> Te
                         f"--coverageDirectory={directory}"])
         else:
             cmd.append("--coverage.enabled=false" if framework == "vitest" else "--coverage=false")
-        run = sandbox.run(cmd, cwd=root)
+        # Tests can start the project's installed tools, as they can under npm.
+        tools = [str(folder / "node_modules/.bin") for folder in _js_folders(root)]
+        run = sandbox.run(cmd, cwd=root, env={"PATH": os.pathsep.join((*tools, os.environ.get("PATH", "")))})
         executed, successful = _executed_js(witness)
         coverage = (_read_js_summary(os.path.join(directory, "coverage-summary.json"))
                     if collect_coverage and run.code == 0 and not run.timed_out else None)

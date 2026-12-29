@@ -19,6 +19,14 @@ try:
 except ImportError:
     xfailed_key = None
 
+try:
+    _GROUP = BaseExceptionGroup
+except NameError:  # Python 3.10 and older, where pytest itself brings the backport
+    try:
+        from exceptiongroup import BaseExceptionGroup as _GROUP
+    except ImportError:
+        _GROUP = ()
+
 PATH_VARIABLE = "PROOFOFWORK_PYTEST_WITNESS"
 _RAW = "proofofwork_raw"
 _WORKER_ERRORS = "proofofwork_collection_errors"
@@ -193,7 +201,7 @@ class Reporter:
 
 
 def _failed_check(problem: BaseException | None) -> bool:
-    if isinstance(problem, BaseExceptionGroup):  # such as from asyncio.TaskGroup
+    if isinstance(problem, _GROUP):  # such as from asyncio.TaskGroup
         return any(_failed_check(inner) for inner in problem.exceptions)
     return isinstance(problem, (AssertionError, pytest.fail.Exception))
 

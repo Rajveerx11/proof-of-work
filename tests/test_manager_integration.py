@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -137,6 +138,8 @@ def action_script():
     ({"INTEGRITY_POLICY": "$(touch injection-marker)"}, 1),
     ({"MUTATION": "true; touch injection-marker"}, 1),
     ({"PR_BASE_SHA": ""}, 3),
+    ({"BASE": "$(touch injection-marker)"}, 3),
+    ({"PROJECT_PYTHON": "$(touch injection-marker)"}, 3),
 ])
 def test_action_validates_policies_as_data_and_preserves_argv(repo, overrides, code):
     step = action_script()
@@ -150,17 +153,18 @@ def test_action_validates_policies_as_data_and_preserves_argv(repo, overrides, c
     env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"],
            "GITHUB_EVENT_NAME": "pull_request", "PR_BASE_SHA": base, "PUSH_BASE_SHA": "",
            "COVERAGE_POLICY": "required", "INTEGRITY_POLICY": "strict", "MUTATION": "false",
-           **overrides}
+           "GATE": str(executable), "PROJECT_PYTHON": sys.executable, **overrides}
     completed = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=repo, env=env,
                                capture_output=True, text=True, check=False)
     assert completed.returncode == code, completed.stderr
     assert not (repo / "injection-marker").exists()
     argv_file = repo / "gate-argv"
     if code == 0:
-        expected = ["check", "--base", base, "--coverage-policy", env["COVERAGE_POLICY"],
+        expected = ["-I", "-m", "proofofwork", "check", "--base", base, "--coverage-policy", env["COVERAGE_POLICY"],
                     "--integrity-policy", env["INTEGRITY_POLICY"]]
         if env["MUTATION"] == "true":
             expected.append("--mutation")
+        expected += ["--test-python", sys.executable]
         assert argv_file.read_text().splitlines() == expected
     else:
         assert not argv_file.exists()

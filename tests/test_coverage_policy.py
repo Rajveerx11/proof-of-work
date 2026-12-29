@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from proofofwork.core import runner
+from proofofwork.core import js_scripts, runner
 from proofofwork.core.detector.coverage_delta import (
     METRIC,
     coverage_findings,
@@ -126,8 +126,13 @@ def test_missing_python_coverage_tool_and_explicit_test_only_are_not_verified(tm
 
 @pytest.mark.parametrize("framework", ["jest", "vitest"])
 @pytest.mark.parametrize("mode", ["stale", "failed-report", "failed-test-zero-exit", "test-only", "pass"])
-def test_modelled_js_fresh_reports_status_and_explicit_opt_out(tmp_path, framework, mode):
+def test_modelled_js_fresh_reports_status_and_explicit_opt_out(tmp_path, monkeypatch, framework, mode):
     (tmp_path / "package.json").write_text(json.dumps({"devDependencies": {framework: "1"}}))
+    script = tmp_path / "node_modules" / framework / "cli.js"
+    script.parent.mkdir(parents=True)
+    script.touch()
+    (script.parent / "package.json").write_text(json.dumps({"bin": {framework: "cli.js"}}))
+    monkeypatch.setattr(runner.shutil, "which", lambda name: name)
     old = tmp_path / "coverage/coverage-summary.json"
     old.parent.mkdir()
     old.write_text(json.dumps(JS_REPORT))
@@ -137,7 +142,7 @@ def test_modelled_js_fresh_reports_status_and_explicit_opt_out(tmp_path, framewo
     class Model:
         def run(self, cmd, **kwargs):
             commands.append(cmd)
-            assert cmd[:2] == ["npx", "--no-install"]
+            assert cmd[:2] == ["node", str(script.resolve())]
             output = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--outputFile="))
             outputs.append(output)
             assert not Path(output).exists()
@@ -162,6 +167,160 @@ def test_modelled_js_fresh_reports_status_and_explicit_opt_out(tmp_path, framewo
         assert disabled in commands[0] and "--coverage" not in commands[0]
         assert result.coverage is None and "NOT verified" in result.raw
     assert old.exists() and outputs and not Path(outputs[0]).exists()
+
+
+def _install(folder, name, entry):
+    package = folder / "node_modules" / name
+    package.mkdir(parents=True)
+    (package / "cli.js").touch()
+    (package / "package.json").write_text(json.dumps({"bin": entry}))
+    return (package / "cli.js").resolve()
+
+
+def test_js_runner_is_the_installed_one(tmp_path):
+    root = tmp_path / "repo/packages/app"
+    root.mkdir(parents=True)
+    _install(tmp_path, "jest", "cli.js")  # outside the repository
+    (tmp_path / "repo/.git").mkdir()
+    assert runner._js_entry(str(root), "jest") is None
+    hoisted = _install(tmp_path / "repo", "jest", {"jest": "./cli.js"})
+    assert runner._js_entry(str(root), "jest") == hoisted
+    assert runner._js_entry(str(root), "vitest") is None
+    _install(root, "jest", {"jest": "../../../../cli.js"})
+    (tmp_path / "repo/cli.js").touch()
+    assert runner._js_entry(str(root), "jest") is None  # not a file of the package
+
+
+@pytest.mark.parametrize("package,expected", [
+    ({"devDependencies": {"jest": "30"}}, "jest"),
+    ({"devDependencies": {"jest": "30", "eslint-plugin-vitest": "1"}}, "jest"),
+    ({"dependencies": {"vitest": "5"}, "scripts": {"old": "jest"}}, "vitest"),
+    ({"devDependencies": {"jest": "30", "vitest": "5"}, "scripts": {"test": "vitest run"}}, "vitest"),
+    ({"devDependencies": {"jest": "30", "vitest": "5"}}, "vitest+jest"),
+    ({"devDependencies": {"jest": "30"}, "scripts": {"test": "jest && vitest run"}}, "vitest+jest"),
+    ({"scripts": {"test": "react-scripts test"}, "dependencies": {"@testing-library/jest-dom": "6"}}, "jest"),
+    ({"scripts": {"test": "NODE_ENV=test jest --ci"}}, "jest"),
+    ({"scripts": {"test": "npm run lint-jest-rules", "lint-jest-rules": "eslint ."}, "devDependencies": {"eslint-plugin-vitest": "1"}}, "jest"),
+    ({"devDependencies": {"eslint-plugin-vitest": "1"}}, ""),
+    ({"devDependencies": {"jest": "30"}, "scripts": {"test": "npm run test:unit", "test:unit": "vitest run"}}, "vitest"),
+    ({"devDependencies": {"jest": "30"}, "scripts": {"test": "run-s test:*", "test:a": "vitest run", "test:b": "jest"}},
+     "vitest+jest"),
+])
+def test_js_framework_is_the_one_the_project_runs(tmp_path, package, expected):
+    _install(tmp_path, "jest", "cli.js")
+    (tmp_path / ".git").mkdir()
+    assert "+".join(runner._js_frameworks(str(tmp_path), package)) == expected
+    if "+" in expected:  # running only one of them would hide the other's failures
+        (tmp_path / "package.json").write_text(json.dumps(package))
+        result = runner.run_tests(None, str(tmp_path), {"js"})
+        assert result.passed is None and result.framework == expected and "both" in result.raw
+
+
+@pytest.mark.parametrize("scripts,expected", [
+    ({"test": "jest"}, [()]),
+    ({"build": "tsc"}, []),
+    ({"test": "vitest run --config vitest.unit.config.mjs src"}, [("--config", "vitest.unit.config.mjs")]),
+    ({"test": "npm run unit", "unit": "jest -c=jest.unit.js --ci"}, [("-c", "jest.unit.js")]),
+    ({"test": "yarn jest", "jest": "jest --config jest.a.js"}, [("--config", "jest.a.js")]),
+    ({"test": "bash -c \"jest --rootDir 'my app'\""}, [("--rootDir", "my app")]),
+    ({"test": "jest a && jest b"}, [()]),
+    ({"test": "npm run unit -- --config unit.mjs", "unit": "vitest run"}, [("--config", "unit.mjs")]),
+    ({"test": "yarn unit -c jest.unit.cjs", "unit": "tsc && jest"}, [("-c", "jest.unit.cjs")]),
+    ({"test": "npm run unit -- -c a.js && npm run unit -- -c b.js", "unit": "jest"}, [("-c", "a.js"), ("-c", "b.js")]),
+    ({"test": "jest", "jest": "jest --config unit.cjs"}, [()]),
+    ({"test": "node --run unit", "unit": "jest --config configs\\unit.js"}, [("--config", "configs\\unit.js")]),
+    ({"test": "concurrently npm:test:*", "test:a": "jest -c a.js", "test:lint": "eslint ."}, [("-c", "a.js")]),
+    ({"test": "jest --config '{\"rootDir\": \"x\"}'"}, [("--config", '{"rootDir": "x"}')]),
+    ({"test": "yarn unit --config unit.mjs", "unit": "vitest run"}, [("--config", "unit.mjs")]),
+    ({"test": "npm run \"test:unit\"", "test:unit": "vitest run --config unit.mjs"}, [("--config", "unit.mjs")]),
+    ({"test": "run-s 'unit -- --config unit.mjs' \"lint\"", "unit": "vitest run", "lint": "eslint ."},
+     [("--config", "unit.mjs")]),
+    ({"test": "npm run \"unit\" -- \"--config\" \"my unit.mjs\"", "unit": "vitest"}, [("--config", "my unit.mjs")]),
+    ({"test": "node node_modules/jest/bin/jest.js --config jest.config.js"}, [("--config", "jest.config.js")]),
+    ({"test": "jest && jest -c e2e.js"}, [(), ("-c", "e2e.js")]),
+    ({"test": "concurrently \"jest -c a.js\" \"jest -c b.js\""}, [("-c", "a.js"), ("-c", "b.js")]),
+    ({"test": "concurrently npm:smoke \"vitest run --config unit.mjs\"", "smoke": "vitest run"},
+     [(), ("--config", "unit.mjs")]),
+    ({"test": "concurrently -n jest,lint \"npm:unit -- -c a.js\" npm:lint", "unit": "jest", "lint": "eslint ."},
+     [("-c", "a.js")]),
+    ({"test": "yarn concurrently yarn:unit yarn:lint", "unit": "jest -c a.js", "lint": "eslint ."}, [("-c", "a.js")]),
+    ({"test": "run-p --max-parallel 2 lint unit", "unit": "jest -c a.js", "lint": "eslint ."}, [("-c", "a.js")]),
+    ({"test": "start-server-and-test start http://localhost:3000 \"jest -c a.js\"", "start": "node ."}, [("-c", "a.js")]),
+    ({"test": "npm-run-all -p unit lint", "unit": "jest -c a.js", "lint": "eslint ."}, [("-c", "a.js")]),
+    ({"test": "run-p -l unit smoke", "unit": "jest -c a.js", "smoke": "jest"}, [(), ("-c", "a.js")]),
+    ({"test": "run-s test:*", "test:unit": "jest -c a.js", "test:unit:ci": "jest"}, [("-c", "a.js")]),
+    ({"test": "run-s test:**", "test:unit": "jest -c a.js", "test:unit:ci": "jest"}, [(), ("-c", "a.js")]),
+    ({"test": "concurrently 'npm:test:*'", "test:unit": "jest -c a.js", "test:unit:ci": "jest"}, [(), ("-c", "a.js")]),
+    # A call that leads to another package does not mean the script of the same name here.
+    ({"test": "npm run test --workspace=web && npm test -w web && jest -c a.js"}, [("-c", "a.js")]),
+    ({"test": "npm run build -w web && pnpm --filter web unit && jest", "build": "tsc"}, [()]),
+    ({"test": "cd web && npm run build && jest && cd .. && jest -c a.js", "build": "tsc"}, [("-c", "a.js")]),
+    ({"test": "concurrently \"npm run test:*\"", "test:a": "jest -c a.js"}, [("-c", "a.js")]),
+    ({"test": "yarn jest -w 2 -c a.js"}, [("-c", "a.js")]),
+    # Installed programs, optional scripts and builds in other packages do not decide which suite runs.
+    ({"test": "npm ci && yarn tsc && yarn run eslint . && jest -c a.js", "ci": "npm test"}, [("-c", "a.js")]),
+    ({"test": "npm run lint --if-present && npm run --if-present setup:db && jest -c a.js"}, [("-c", "a.js")]),
+    ({"test": "pnpm run --if-present test:setup && npm run tsc '' && jest -c a.js", "tsc": "tsc"}, [("-c", "a.js")]),
+    ({"test": "pnpm -r build && npm run build -w packages/a && (cd web && npm run build) && jest"}, [()]),
+    ({"test": "echo \"see npm run gone\" && jest"}, [()]),
+    ({"test": "npm exec jest -- -c a.js"}, [("-c", "a.js")]),
+])
+def test_js_options_that_choose_the_suite_are_kept(tmp_path, monkeypatch, scripts, expected):
+    framework = "vitest" if "vitest" in str(scripts) else "jest"
+    assert js_scripts.started(scripts).get(framework, []) == expected
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": scripts, "devDependencies": {framework: "1"}}))
+    _install(tmp_path, framework, "cli.js")
+    monkeypatch.setattr(runner.shutil, "which", lambda name: name)
+    commands = []
+
+    class Recorder:
+        def run(self, cmd, **options):
+            commands.append(cmd)
+            return RunOutput(1, "", "")
+
+    result = runner.run_tests(Recorder(), str(tmp_path), {"js"})
+    if len(expected) > 1:
+        assert not commands and result.passed is None and "different settings" in result.raw
+    else:
+        assert all(option in commands[0] for option in (expected or [()])[0])
+
+
+@pytest.mark.parametrize("script", [
+    "pnpm -r test:unit", "yarn workspaces foreach test", "npm run gone", "npm --prefix api test", "bun test",
+    # The missing script fails the whole command, whatever the others do.
+    "npm run smoke && npm run test:api", "run-s smoke test:api", "npm run jest", "npm run smoke && yarn test:api",
+    "concurrently npm:smoke npm:gone", "node --run gone && jest", "pnpm run gone && jest", "run-p smoke gone:*",
+    "start-server-and-test smoke 3000 test:api", "npm-run-all -s test:api smoke", "npm run smo*", "run-s gone:* smoke",
+    # Another package's suite is not evidence for this one.
+    "npm run smoke -w web", "cd web && sh -c 'jest'", "pnpm -r run unit -- --verbose",
+    # Not certain, although another command starts a runner.
+    "npm run unit --workspaces=false && jest -c a.js", "pnpm -r unit && jest", "npm --prefix . run unit && jest",
+    "jest && cd web && node -v && cd - && npm run unit", "jest && pushd web", "jest && cd $WEB && npm run unit",
+    "run-s 'smo**e' 'test:**:ci'", "run-s 'test:!(ci)' smoke", "run-s 'smoke -- {@}' -- -c a.js",
+    "concurrently -P 'jest {@}' -- -c a.js", "npm run smoke --config=a.js", "pnpm run smoke -- --config a.js", "jest -- -c a.js", "npm exec -- jest -- -c a.js",
+    "pnpm run test:setup --if-present && jest",
+"cd web && jest", "(cd web && npm run smoke)", "yarn workspace web jest",
+    # These never end.
+    "npm test", "npm run loop", "npm run smoke && npm run loop", "npm run grow",
+])
+def test_a_test_script_that_leads_elsewhere_is_missing_evidence(tmp_path, script):
+    scripts = {"test": script, "smoke": "jest", "loop": "npm run back", "back": "npm run loop", "grow": "npm run grow -- x",
+               "unit": "jest -c b.js"}
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": scripts, "devDependencies": {"jest": "1"}}))
+    _install(tmp_path, "jest", "cli.js")
+    result = runner.run_tests(None, str(tmp_path), {"js"})
+    assert result.passed is None and result.framework and "cannot tell which suite" in result.raw
+
+
+@pytest.mark.parametrize("missing", ["package", "node"])
+def test_missing_js_tools_are_missing_evidence(tmp_path, monkeypatch, missing):
+    (tmp_path / "package.json").write_text(json.dumps({"devDependencies": {"jest": "30"}}))
+    if missing == "node":
+        _install(tmp_path, "jest", "cli.js")
+    monkeypatch.setattr(runner.shutil, "which", lambda name: None if missing == "node" else name)
+    result = runner.run_tests(None, str(tmp_path), {"js"})
+    assert result.framework == "jest" and result.passed is None and not result.ran
+    assert ("Node.js" if missing == "node" else "npm ci") in result.raw
 
 
 @pytest.mark.parametrize("updates", [

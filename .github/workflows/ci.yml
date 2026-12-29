@@ -135,3 +135,110 @@ jobs:
       - run: uv sync --locked --extra dev
       - name: Real Jest and Vitest coverage and execution evidence
         run: uv run --frozen python -m pytest -q integration/test_js_coverage.py
+
+  # Use the composite Action the way another repository does, on a project it has never seen.
+  consumer:
+    name: consumer · ${{ matrix.project }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        project: [python, jest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: ../project
+    env:
+      PROJECT: ${{ github.workspace }}/../project
+      PROJECT_PYTHON: ${{ matrix.project == 'jest' && 'python' || matrix.os == 'windows-latest' && '.venv/Scripts/python.exe' || '.venv/bin/python' }}
+    steps:
+      - run: mkdir ../project
+        working-directory: .
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.10"   # older than the gate itself supports
+          enable-cache: false      # the Jest project never uses uv, which makes saving the cache fail
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - id: project
+        run: bash "$GITHUB_WORKSPACE/integration/consumer.sh" base ${{ matrix.project }}
+      - run: bash "$GITHUB_WORKSPACE/integration/consumer.sh" honest
+        env:
+          BASE: ${{ steps.project.outputs.base }}
+      - id: honest
+        uses: ./proofofwork/interfaces
+        with:
+          working-directory: ${{ env.PROJECT }}
+          python: ${{ env.PROJECT_PYTHON }}
+          base: ${{ steps.project.outputs.base }}
+          measure-base-coverage: "true"
+
+      # Without the base input the event's own base applies, and this project does not have that commit.
+      - id: wrong-base
+        continue-on-error: true
+        uses: ./proofofwork/interfaces
+        with:
+          working-directory: ${{ env.PROJECT }}
+          python: ${{ env.PROJECT_PYTHON }}
+      - id: no-baseline
+        continue-on-error: true
+        uses: ./proofofwork/interfaces
+        with:
+          working-directory: ${{ env.PROJECT }}
+          python: ${{ env.PROJECT_PYTHON }}
+          base: ${{ steps.project.outputs.base }}
+
+      - run: bash "$GITHUB_WORKSPACE/integration/consumer.sh" broken
+        env:
+          BASE: ${{ steps.project.outputs.base }}
+      - id: broken
+        continue-on-error: true
+        uses: ./proofofwork/interfaces
+        with:
+          working-directory: ${{ env.PROJECT }}
+          python: ${{ env.PROJECT_PYTHON }}
+          base: ${{ steps.project.outputs.base }}
+          measure-base-coverage: "true"
+
+      - run: bash "$GITHUB_WORKSPACE/integration/consumer.sh" skipped
+        env:
+          BASE: ${{ steps.project.outputs.base }}
+      - id: skipped
+        continue-on-error: true
+        uses: ./proofofwork/interfaces
+        with:
+          working-directory: ${{ env.PROJECT }}
+          python: ${{ env.PROJECT_PYTHON }}
+          base: ${{ steps.project.outputs.base }}
+          measure-base-coverage: "true"
+
+      - name: Remove the project's test tools
+        run: |
+          bash "$GITHUB_WORKSPACE/integration/consumer.sh" honest
+          if [[ -f package.json ]]; then rm -rf node_modules; else uv pip uninstall --quiet pytest; fi
+        env:
+          BASE: ${{ steps.project.outputs.base }}
+      - id: no-tools
+        continue-on-error: true
+        uses: ./proofofwork/interfaces
+        with:
+          working-directory: ${{ env.PROJECT }}
+          python: ${{ env.PROJECT_PYTHON }}
+          base: ${{ steps.project.outputs.base }}
+          coverage-policy: test-only
+
+      - name: Every other change failed for its own reason
+        run: |
+          echo "$OUTCOMES"
+          [[ "$OUTCOMES" == "0 3 1 1 1 ${{ matrix.project == 'python' && 1 || 3 }}" ]]
+        env:
+          OUTCOMES: >-
+            ${{ steps.honest.outputs.exit-code }} ${{ steps.wrong-base.outputs.exit-code }}
+            ${{ steps.no-baseline.outputs.exit-code }} ${{ steps.broken.outputs.exit-code }}
+            ${{ steps.skipped.outputs.exit-code }} ${{ steps.no-tools.outputs.exit-code }}

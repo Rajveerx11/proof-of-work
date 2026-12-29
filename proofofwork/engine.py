@@ -675,7 +675,8 @@ def _validate_python_dependency_inputs(found: dict[str, bytes]) -> None:
         raise ValueError("unsupported uv lock version requires independent base provisioning")
     for package in locked.get("package", []):
         source = package.get("source", {})
-        own_root = (source == {"editable": "."} and metadata.get("name")
+        # uv writes "virtual" for a project without a build system, which it never installs.
+        own_root = (source in ({"editable": "."}, {"virtual": "."}) and metadata.get("name")
                     and re.sub(r"[-_.]+", "-", package.get("name", "")).lower()
                     == re.sub(r"[-_.]+", "-", metadata["name"]).lower())
         registry = (set(source) == {"registry"}
