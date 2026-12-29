@@ -81,6 +81,8 @@ the installed Git commit as well as the package version.
 
 - A configured suite whose tool is a mise or Volta shim says so and how to fix it. The gate used to start the
   version manager instead of the tool, which failed without a reason.
+- Python files that no test runs count as uncovered in a folder with brackets in its name too. coverage 7.18 reads
+  such a path as a pattern, so they were missing from the report and coverage looked too high.
 - Changes that select no language now run the built-in suites found in the reviewed
   commit, even without a baseline. A project with no tests still fails.
 - Required coverage rejects reports with missing or impossible file counts or file

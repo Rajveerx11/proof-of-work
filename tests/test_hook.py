@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -205,7 +206,7 @@ def test_snapshots_have_the_path_that_git_reports(project, tmp_path, monkeypatch
     repo, _ = project
     (tmp_path / "real").mkdir()
     (tmp_path / "temporary").symlink_to("real", target_is_directory=True)
-    monkeypatch.setattr(engine.tempfile, "tempdir", str(tmp_path / "temporary"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temporary"))
     with engine._snapshot(str(repo), "HEAD", set(), staged=True) as (snapshot, _):
         top = _git(snapshot, "rev-parse", "--show-toplevel").strip()
         assert os.path.normpath(top) == os.path.normpath(snapshot)

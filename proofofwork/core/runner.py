@@ -218,7 +218,7 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
             cov_path = os.path.join(directory, "coverage.json")
             run_env["COVERAGE_FILE"] = os.path.join(directory, "data")
             run = sandbox.run([python, "-m", "coverage", "run", "--rcfile", config,
-                               "--source", root, *args], cwd=root, env=run_env)
+                               "--source", ".", *args], cwd=root, env=run_env)
             report = sandbox.run([python, "-m", "coverage", "json", "--rcfile", config,
                                   "-o", cov_path], cwd=root, env=run_env, timeout=120)
             coverage = _read_coverage_json(cov_path) if report.code == 0 and not report.timed_out else None

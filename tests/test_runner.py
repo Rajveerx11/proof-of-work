@@ -30,6 +30,21 @@ def test_run_tests_executes_real_passing_suite(tmp_path):
     # coverage may be None if coverage.py isn't installed in this env — don't require it
 
 
+@pytest.mark.parametrize("name", ["project", "project[1]"])
+def test_files_that_no_test_runs_count_whatever_the_folder_is_called(tmp_path, name):
+    # coverage 7.18 expands patterns in its source paths, and found nothing in a folder with brackets.
+    root = tmp_path / name
+    root.mkdir()
+    (root / "pytest.ini").write_text("[pytest]\ntestpaths = .\n")  # pytest needs this in a folder with brackets
+    (root / "used.py").write_text("ONE = 1\n")
+    (root / "unused.py").write_text("ONE = 1\nTWO = 2\nTHREE = 3\n")
+    (root / "test_used.py").write_text("import used\n\n\ndef test_one():\n    assert used.ONE == 1\n")
+
+    result = run_tests(LocalSandbox(), str(root), {"python"})
+
+    assert result.passed and result.coverage == pytest.approx(100 * 4 / 7)
+
+
 def test_run_tests_reads_real_failure(tmp_path):
     (tmp_path / "test_bad.py").write_text(textwrap.dedent("""
         def test_lie():
