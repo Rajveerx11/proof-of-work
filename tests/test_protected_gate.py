@@ -156,7 +156,10 @@ def test_cli_uses_selected_python_for_test_processes(tmp_path, capsys, measured)
     python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     site = subprocess.check_output([python, "-c", "import sysconfig;print(sysconfig.get_path('purelib'))"],
                                    text=True).strip()
-    put(Path(site) / "deps.pth", sysconfig.get_path("purelib") + "\n")
+    # Copies, because the gate hides import paths inside the checked project, which can hold this environment.
+    # Without .pth files: they would point back to the source.
+    shutil.copytree(sysconfig.get_path("purelib"), site, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("*.pth", "__pycache__", "cryptography", "pip"))
     put(root / "conftest.py", f"import sys\nassert sys.prefix == {str(env)!r}\n")
     options = []
     if measured:  # the base has the same conftest.py, so measuring it needs the same interpreter
