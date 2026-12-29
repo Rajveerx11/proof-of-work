@@ -429,6 +429,23 @@ def test_tool_resolution_passes_absolute_path_to_sandbox(node_repo, monkeypatch)
     assert result.passed and len(calls) == 2
 
 
+@pytest.mark.parametrize("shim,target", [("mise/shims/node", "mise/shims/node"), ("bin/node", "usr/bin/mise"),
+                                         ("bin/node", "volta/volta-shim"), ("MISE/Shims/node.exe", "MISE/Shims/node.exe"),
+                                         ("Volta/node.exe", "Volta/node.exe")])
+def test_version_manager_shim_is_refused_with_advice(repo, tmp_path_factory, monkeypatch, shim, target):
+    folder = tmp_path_factory.mktemp("tools").resolve()
+    if shim.startswith("Volta"):  # what Volta's Windows installer puts there
+        (folder / "Volta").mkdir()
+        (folder / "Volta/volta-shim.exe").touch()
+    resolve = Path.resolve
+    monkeypatch.setattr(suites.shutil, "which", lambda tool: str(folder / shim))
+    monkeypatch.setattr(Path, "resolve", lambda path, *args: (
+        folder / target if path == folder / shim else resolve(path, *args)))
+    verdict = check(repo)
+    assert not verdict.passed and verdict.tests.executed_suites == []
+    assert "mise exec" in verdict.tests.raw
+
+
 def test_existing_integrity_detector_can_block_zero_exit_evidence(node_repo):
     launcher = node_repo / "sample.test.js"
     launcher.write_text("console.log('test launcher');\n", encoding="utf-8")

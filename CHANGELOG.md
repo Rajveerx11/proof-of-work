@@ -64,6 +64,8 @@ the installed Git commit as well as the package version.
 
 ### Fixed
 
+- A configured suite whose tool is a mise or Volta shim says so and how to fix it. The gate used to start the
+  version manager instead of the tool, which failed without a reason.
 - The Git hook no longer hands Git's own variables, such as `GIT_DIR` and `GIT_INDEX_FILE`, to the
   project's tests. In a linked worktree, a test suite that runs `git commit` used to commit to the real
   repository, which started the hook again without end.
