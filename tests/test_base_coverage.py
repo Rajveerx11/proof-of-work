@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from proofofwork import engine
-from proofofwork.core import gitdiff, runner
+from proofofwork.core import gitdiff, pytest_config, runner
 from proofofwork.core.detector.coverage_delta import baseline_exists, read_baseline_metadata
 from proofofwork.core.suites import check_coverage_policy
 from proofofwork.interfaces.cli import main
@@ -40,7 +40,7 @@ def test_actual_non_source_diff_runs_trusted_baseline_suite(tmp_path, capsys, ch
 
 @pytest.mark.parametrize('baseline_languages,changed,expected', [
     (['python'], 'README.md', {'python'}),
-    (['js'], 'README.md', {'js'}),
+    (['js'], 'README.md', {'js', 'python'}),  # The reviewed tree also contains test_app.py.
     (['js', 'python'], 'README.md', {'js', 'python'}),
     (['python'], 'app.ts', {'python', 'ts'}),
     (['js'], 'app.py', {'python', 'js'}),
@@ -68,8 +68,9 @@ def test_trusted_families_augment_not_replace_diff_selection(
     verdict = engine.check(str(tmp_path), base_ref=base, measure_base_coverage=True)
     assert calls == [expected]
     assert verdict.coverage_baseline == 100
-    assert verdict.passed is (changed == 'README.md'), verdict.reasons
-    if changed != 'README.md':
+    comparable = changed == 'README.md' and 'python' in baseline_languages
+    assert verdict.passed is comparable, verdict.reasons
+    if not comparable:
         assert 'coverage-incomparable' in rules(verdict)
 
 
@@ -125,6 +126,8 @@ def test_actual_frozen_base_positive_negative_and_cleanup(tmp_path):
     assert positive.coverage_status == 'verified'
     assert positive.coverage_baseline_source == 'measured:' + base
     assert build_envelope('fixture', positive)['predicate']['coverage_baseline_source'] == 'measured:' + base
+    assert build_envelope('fixture', positive)['predicate']['python_environments'] == {
+        'base': positive.python_environments['base'], 'candidate': positive.python_environments['base']}
     assert not (tmp_path / '.proofofwork/baseline.json').exists()
     (tmp_path / 'app.py').write_text('value = 2\n\ndef uncovered():\n' +
                                      ''.join(f'    v{i} = {i}\n' for i in range(40)))
@@ -376,6 +379,7 @@ def test_standalone_uv_configuration_cannot_escape_input_validation(tmp_path):
     '--find-links wheels', '--find-links=wheels', '-f wheels', '-fwheels',
     '--index-url file:./wheels', '--extra-index-url=file:./wheels',
     '${DEPENDENCY}', 'package==${VERSION}', 'package [extra] @ ../helper',
+    'https://example.invalid/pkg.whl ; python_version > "3"', '-r other.txt', '-e .',
     'vendor/pkg.tgz', 'pkg.tar', 'pkg.tar.bz2', 'pkg.tar.xz', '~user/pkg.whl',
 ])
 def test_unbounded_pip_sources_and_local_archives_require_independent_provisioning(tmp_path, requirement):
@@ -391,6 +395,21 @@ def test_static_registry_metadata_and_unrelated_tool_settings_remain_supported(t
         '[build-system]\nrequires=["hatchling"]\nbuild-backend="hatchling.build"\n'
         '[tool.ruff]\nline-length=100\n')
     engine._check_base_dependencies(str(tmp_path), str(tmp_path), {'python'})
+
+
+def test_compiled_requirements_that_include_each_other_are_supported(tmp_path):
+    digest = 'a' * 64
+    put(tmp_path / 'requirements.txt', f'requests==2.32.3 \\\n    --hash=sha256:{digest} \\\n'
+        f'    --hash=sha256:{digest}\n    # via app\ncolorama==0.4.6 ; sys_platform == "win32"\n')
+    put(tmp_path / 'requirements-dev.txt', '-r ./requirements.txt\n--constraint=requirements.txt\npytest>=7\n')
+    engine._check_base_dependencies(str(tmp_path), str(tmp_path), {'python'})
+
+
+def test_environment_with_a_broken_package_is_still_identified(tmp_path, monkeypatch):
+    put(tmp_path / 'broken-1.dist-info/METADATA', '')
+    monkeypatch.setenv('PYTHONPATH', str(tmp_path))
+    names = [name for name, _ in runner.python_environment(base=False)['distributions']]
+    assert 'None' in names and 'pytest' in names
 
 
 @pytest.mark.parametrize('content', [
@@ -410,10 +429,15 @@ def test_unsupported_or_malformed_static_python_inputs_fail_closed(tmp_path, con
         engine._check_base_dependencies(str(tmp_path), str(tmp_path), {'python'})
 
 
-def test_pyproject_without_frozen_uv_lock_requires_independent_provisioning(tmp_path):
+def test_pyproject_without_frozen_uv_lock_requires_independent_provisioning(tmp_path, monkeypatch):
+    repo(tmp_path)
     put(tmp_path / 'pyproject.toml', '[project]\ndependencies=["requests>=2"]\n')
-    with pytest.raises(ValueError, match='matching root uv.lock'):
-        engine._check_base_dependencies(str(tmp_path), str(tmp_path), {'python'})
+    git(tmp_path, 'add', 'pyproject.toml')
+    git(tmp_path, 'commit', '-qm', 'static project')
+    monkeypatch.setattr(engine.RequiredCommands, 'run', lambda *a, **k: runner.RunOutput(0, '{}', ''))
+    monkeypatch.setattr(runner, 'run_tests', lambda *a, **k: pytest.fail('missing environment evidence'))
+    verdict = engine.check(str(tmp_path), measure_base_coverage=True)
+    assert not verdict.passed and 'Python environment' in verdict.tool_error
 
 
 @pytest.mark.parametrize('source,allowed', [
@@ -564,3 +588,105 @@ def test_committed_floor_is_read_from_the_root_or_the_repository_top(tmp_path):
     git(tmp_path, 'commit', '-qm', 'top baseline')
     both = git(tmp_path, 'rev-parse', 'HEAD')
     assert read_baseline_metadata(nested, base_ref=both)['coverage'] == 80
+
+
+# The last one is unclear, and running the suite says so.
+@pytest.mark.parametrize('framework', ['jest', 'vitest', 'pnpm -r unit'])
+def test_data_change_uses_reviewed_suites_even_when_candidate_hides_js(tmp_path, monkeypatch, framework):
+    repo(tmp_path)
+    put(tmp_path / 'package.json', {'scripts': {'test': 'npm run unit', 'unit': framework}})
+    git(tmp_path, 'add', 'package.json')
+    git(tmp_path, 'commit', '-qm', 'mixed project')
+    base = git(tmp_path, 'rev-parse', 'HEAD')
+    put(tmp_path / 'package.json', {})
+    calls = []
+
+    def run(sandbox, root, languages, **kwargs):
+        calls.append(languages)
+        return TestResult(ran=True, passed=False, framework='pytest+jest')
+
+    monkeypatch.setattr(runner, 'run_tests', run)
+    verdict = engine.check(str(tmp_path), base_ref=base)
+    assert calls == [{'python', 'js'}]
+    assert not verdict.passed
+
+
+def test_first_run_uses_reviewed_pytest_and_provisioned_environment(tmp_path, capsys):
+    import platform
+    from importlib.metadata import version
+
+    repo(tmp_path)
+    put(tmp_path / 'pyproject.toml', '[project]\nname="fixture"\ndependencies=["pytest>=7"]\n')
+    put(tmp_path / 'requirements-dev.txt', '# test tools\npytest>=7\ncoverage\n')
+    git(tmp_path, 'add', '-A')
+    git(tmp_path, 'commit', '-qm', 'static dependencies')
+    put(tmp_path / 'page.html', 'new template')
+    git(tmp_path, 'add', 'page.html')
+    # A candidate-only manifest must not add a JS requirement to discovery.
+    put(tmp_path / 'package.json', {'devDependencies': {'jest': '30'}})
+    code = main(['check', '--root', str(tmp_path), '--measure-base-coverage', '--json'])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 0, verdict['reasons']
+    assert verdict['tests']['framework'] == 'pytest'
+    environments = verdict['python_environments']
+    assert environments['base'] == environments['candidate']
+    assert environments['base']['version'] == platform.python_version()
+    assert ['pytest', version('pytest')] in environments['base']['distributions']
+
+
+@pytest.mark.parametrize('functions', [None, 'check', 'check_*', 'spec_* check_valu?', 'check_[uv]alue',
+                                       'check_[!a]*'])
+def test_docs_change_runs_tests_named_by_reviewed_pytest_config(tmp_path, functions):
+    repo(tmp_path)
+    git(tmp_path, 'mv', 'test_app.py', 'check_app.py')
+    put(tmp_path / 'pytest.ini', '[pytest]\npython_files = check_*.py\n'
+        + (f'python_functions = {functions}\n' if functions else ''))
+    if functions:
+        put(tmp_path / 'check_app.py', 'from app import value\n\ndef check_value():\n    assert value\n')
+    git(tmp_path, 'add', '-A')
+    git(tmp_path, 'commit', '-qm', 'project test names')
+    put(tmp_path / 'README.md', 'docs')
+    git(tmp_path, 'add', 'README.md')
+    verdict = engine.check(str(tmp_path), measure_base_coverage=True)
+    assert verdict.passed and verdict.tests.framework == 'pytest', verdict.reasons
+
+
+@pytest.mark.parametrize('functions,product,found', [
+    ('*_test', 'run_tests', set()), ('*_test', 'run_test', {'app.py'}), ('check', 'checkout', {'app.py'}),
+    ('check_[ab]', 'check_a', {'app.py'}), ('check_[ab]', 'check_c', set()), ('check_[ab]', 'check_ab', set()),
+    ('check_[!ab]', 'check_c', {'app.py'}), ('check_[!ab]', 'check_a', set()), ('check_[0-9]', 'check_7', {'app.py'}),
+    ('check[!_]*', 'check', set()), ('check[!_]*', 'checkZero', {'app.py'}), ('check[!_]*', 'check_zero', set()),
+    ('check[^a]', 'check', set()), ('check[^a]', 'checka', {'app.py'}), ('check[z-a]', 'checkb', set()),
+])
+def test_a_wildcard_covers_the_whole_name(tmp_path, functions, product, found):
+    repo(tmp_path)
+    settings = {'python_files': '*.py', 'python_functions': functions}
+    put(tmp_path / 'pytest.ini', '[pytest]\npython_files = *.py\n')
+    put(tmp_path / 'app.py', f'def {product}():\n    return 1\n')
+    git(tmp_path, 'add', '-A')
+    git(tmp_path, 'commit', '-qm', 'wide file names')
+    assert pytest_config.named_tests_of(str(tmp_path), 'HEAD', 'pytest.ini', settings) == found
+
+
+def test_environment_drift_is_missing_evidence(tmp_path, capsys, monkeypatch):
+    base = repo(tmp_path)
+    # Only the candidate inherits PYTHONPATH. The frozen checkout replaces it.
+    extra = tmp_path / 'extra'
+    put(extra / 'helper-1.dist-info/METADATA', 'Name: helper\nVersion: 1\n')
+    monkeypatch.setenv('PYTHONPATH', str(extra))
+    code = main(['check', '--root', str(tmp_path), '--base', base, '--measure-base-coverage', '--json'])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3 and not verdict['passed']
+    assert 'environment' in verdict['tool_error']
+    assert ['helper', '1'] not in verdict['python_environments']['base']['distributions']
+    assert ['helper', '1'] in verdict['python_environments']['candidate']['distributions']
+
+
+@pytest.mark.parametrize('floors', [{'python': 95}, {'python': 95, 'js': False},
+                                    {'python': 95, 'js': 60}, None])
+def test_invalid_language_floors_cannot_fall_back_to_minimum(tmp_path, monkeypatch, floors):
+    base = repo(tmp_path, {**payload(50, ['js', 'python']), 'floors': floors})
+    monkeypatch.setattr(runner, 'run_tests', lambda *a, **k: TestResult(
+        ran=True, passed=True, coverage=100, js_coverage=100, framework='pytest+jest'))
+    verdict = engine.check(str(tmp_path), base_ref=base)
+    assert not verdict.passed and 'coverage-baseline-invalid' in rules(verdict)

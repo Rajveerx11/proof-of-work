@@ -111,6 +111,7 @@ class Verdict:
     tool_error: str = ""               # incomplete gate evidence; CLI exit 3
     comparison_commit: str = ""
     candidate_commit: str = ""
+    python_environments: dict[str, dict] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         from . import __version__
@@ -131,6 +132,7 @@ class Verdict:
             "coverage_baseline": self.coverage_baseline,
             "coverage_baseline_source": self.coverage_baseline_source,
             "coverage_baseline_measurements": self.coverage_baseline_measurements,
+            "python_environments": self.python_environments,
             "judge": self.judge,
             "entry_hash": self.entry_hash,
             "coverage_policy": self.coverage_policy,

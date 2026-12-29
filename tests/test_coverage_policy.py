@@ -19,9 +19,11 @@ from proofofwork.core.sandbox import RunOutput
 from proofofwork.core.sandbox.local import LocalSandbox
 from proofofwork.types import Severity, TestResult
 
-PY_REPORT = {"meta": {"branch_coverage": False}, "files": {"app.py": {}},
-             "totals": {"num_statements": 10, "covered_lines": 10, "percent_covered": 100}}
-JS_REPORT = {"total": {"lines": {"total": 10, "covered": 10, "pct": 100}}}
+PY_COUNTS = {"num_statements": 10, "covered_lines": 10, "percent_covered": 100}
+PY_REPORT = {"meta": {"branch_coverage": False}, "files": {"app.py": {"summary": PY_COUNTS}},
+             "totals": PY_COUNTS}
+JS_LINES = {"lines": {"total": 10, "covered": 10, "pct": 100}}
+JS_REPORT = {"total": JS_LINES, "app.js": JS_LINES}
 PYTEST_REPORT = json.dumps({"version": 1, "exitstatus": 0, "tests": {"t": "passed"}, "collection_errors": [],
                             "rewritten": [], "unfinished": [], "deselected": []})
 JS_WITNESS = {"numPassedTests": 1, "numFailedTests": 0, "numFailedTestSuites": 0, "success": True}
@@ -159,6 +161,8 @@ def test_modelled_js_fresh_reports_status_and_explicit_opt_out(tmp_path, monkeyp
             return RunOutput(code=1 if mode == "failed-report" else 0, stdout="", stderr="")
     result = runner._run_js(Model(), str(tmp_path), collect_coverage=mode != "test-only")
     assert result.passed is (mode not in {"failed-report", "failed-test-zero-exit"})
+    if mode == "pass":
+        assert result.coverage == 100
     if mode == "stale":
         assert result.coverage is None
         assert coverage_findings(result, 90, require_coverage=True)[0].rule == "coverage-unavailable"
@@ -405,3 +409,46 @@ def test_actual_python_collection_only_cannot_claim_execution(tmp_path, collect_
     (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --collect-only\n")
     result = runner._run_python(LocalSandbox(), str(tmp_path), collect_coverage=collect_coverage)
     assert not result.ran and result.passed is False, result.raw
+
+
+@pytest.mark.parametrize("framework,report", [
+    ("pytest", {**PY_REPORT, "files": {"app.py": {}}}),
+    ("pytest", {**PY_REPORT, "files": {"app.py": {"summary": {
+        "num_statements": 9, "covered_lines": 9, "percent_covered": 100}}}}),
+    ("jest", {"total": JS_REPORT["total"]}),
+    ("vitest", {**JS_REPORT, "app.js": {"lines": {"total": 10, "covered": 11, "pct": 100}}}),
+])
+def test_impossible_file_evidence_exits_three(tmp_path, monkeypatch, capsys, framework, report):
+    from proofofwork.interfaces.cli import main
+    from tests.test_production_policies import payload, repo
+
+    python = framework == "pytest"
+    base = repo(tmp_path, payload(90, ["python" if python else "js"]))
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    read = runner._read_coverage_json if python else runner._read_js_summary
+    monkeypatch.setattr(runner, "run_tests", lambda *a, **kw: TestResult(
+        ran=True, passed=True, framework=framework, coverage=read(str(path))))
+    code = main(["check", "--root", str(tmp_path), "--base", base, "--json"])
+    verdict = json.loads(capsys.readouterr().out)
+    assert code == 3 and not verdict["passed"]
+    assert "coverage report" in verdict["tool_error"]
+
+
+@pytest.mark.parametrize("fields", [
+    '"covered":11, "covered":10, "pct":100',
+    '"covered":10, "pct":100, "skipped":NaN',
+    '"covered":10, "pct":99.99',
+])
+def test_ambiguous_or_impossible_js_summary_cannot_supply_coverage(tmp_path, fields):
+    path = tmp_path / "summary.json"
+    path.write_text('{"total":{"lines":{"total":10,' + fields + '}},"app.js":' + json.dumps(JS_LINES) + '}')
+    assert runner._read_js_summary(str(path)) is None
+
+
+def test_truncated_js_percentage_and_empty_source_file_are_valid(tmp_path):
+    path = tmp_path / "summary.json"
+    counts = {"lines": {"total": 3, "covered": 2, "pct": 66.66}}
+    path.write_text(json.dumps({"total": counts, "app.js": counts,
+                                "empty.js": {"lines": {"total": 0, "covered": 0, "pct": 100}}}))
+    assert runner._read_js_summary(str(path)) == 66.66

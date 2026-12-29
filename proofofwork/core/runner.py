@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..types import TestResult
 from . import js_scripts
-from .sandbox import RunOutput, Sandbox
+from .sandbox import RequiredCommands, RunOutput, Sandbox, SandboxError
 
 _TAIL = 2000  # chars of output kept for debugging
 # Read by pytest_reporter.py, which is never imported here because pytest is optional.
@@ -72,6 +72,35 @@ def project_python() -> tuple[str, dict[str, str]]:
     if os.path.isfile(os.path.join(os.path.dirname(scripts), "pyvenv.cfg")):
         env["VIRTUAL_ENV"] = os.path.dirname(scripts)
     return python, env
+
+
+def python_environment(*, base: bool) -> dict:
+    """Identify installed packages with the test interpreter, outside either source tree."""
+    python, env = project_python()
+    if base:
+        # The frozen checkout replaces inherited import paths and disables user packages.
+        env.update(PYTHONPATH="", PYTHONNOUSERSITE="1")
+    probe = """
+import json, platform
+from importlib.metadata import distributions
+# A broken installation can leave a package without a name or version.
+packages = sorted((str(d.metadata['Name']), str(d.version)) for d in distributions())
+print(json.dumps({'version': platform.python_version(), 'distributions': packages}))
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        output = RequiredCommands().run([python, "-c", probe], cwd=directory, env=env, timeout=30)
+    try:
+        data = json.loads(output.stdout)
+        packages = data["distributions"]
+        if (output.code == 0 and isinstance(data["version"], str) and data["version"]
+                and isinstance(packages, list) and packages
+                and all(isinstance(pair, list) and len(pair) == 2
+                        and all(isinstance(s, str) and s for s in pair) for pair in packages)):
+            return data
+    except (ValueError, TypeError, KeyError):
+        pass
+    raise SandboxError("cannot identify Python environment; provision pytest and coverage "
+                       "in a dedicated environment and pass --test-python")
 
 
 def _has_module(sandbox: Sandbox, root: str, mod: str, env: dict[str, str] | None = None) -> bool:
@@ -166,32 +195,57 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
                           failed_tests=failed[:100])
 
 
-def _percentage(summary: dict, total_key: str, covered_key: str, percent_key: str) -> float | None:
-    total, covered, percent = (summary[k] for k in (total_key, covered_key, percent_key))
-    if (not isinstance(total, int) or isinstance(total, bool) or total <= 0
-            or not isinstance(covered, int) or isinstance(covered, bool) or not 0 <= covered <= total
-            or not isinstance(percent, (int, float)) or isinstance(percent, bool)
-            or not 0 <= percent <= 100 or not math.isfinite(percent)
-            or abs(percent - 100 * covered / total) > 0.02):
+def _coverage_report(path: str) -> dict:
+    from .suites import _unique
+
+    def invalid_number(value):
+        raise ValueError(f"invalid JSON number: {value}")
+
+    with open(path, encoding="utf-8") as f:
+        return json.load(f, object_pairs_hook=_unique, parse_constant=invalid_number)
+
+
+def _percentage(summary: dict, files, total_key: str, covered_key: str, percent_key: str) -> float | None:
+    """Check line counts per file and reconcile them with the reported project totals."""
+    statements = hits = 0
+    for counts in files:
+        if not _valid_counts(counts, total_key, covered_key, percent_key):
+            return None
+        statements += counts[total_key]
+        hits += counts[covered_key]
+    if (not statements or not _valid_counts(summary, total_key, covered_key, percent_key)
+            or statements != summary[total_key] or hits != summary[covered_key]):
         return None
-    return float(percent)
+    return float(summary[percent_key])
+
+
+def _valid_counts(summary: dict, total_key: str, covered_key: str, percent_key: str) -> bool:
+    total, covered, percent = (summary[k] for k in (total_key, covered_key, percent_key))
+    if (type(total) is not int or type(covered) is not int or not 0 <= covered <= total <= sys.maxsize
+            or type(percent) not in (int, float) or not 0 <= percent <= 100):
+        return False
+    missing = summary.get("missing_lines", total - covered)
+    if type(missing) is not int or missing != total - covered:
+        return False
+    # Providers count a file with no executable lines as fully covered.
+    expected = 100 * covered / total if total else 100
+    # Istanbul truncates percentages to two decimal places.
+    return math.isclose(percent, expected) or (percent_key == "pct" and percent == math.floor(expected * 100) / 100)
 
 
 def _read_coverage_json(path: str) -> float | None:
     try:
-        with open(path, encoding="utf-8") as f:
-            report = json.load(f)
-        if (report["meta"]["branch_coverage"] is not False
-                or not isinstance(report["files"], dict) or not report["files"]
-                or any(not isinstance(value, dict) for value in report["files"].values())):
+        report = _coverage_report(path)
+        if report["meta"]["branch_coverage"] is not False or not isinstance(report["files"], dict):
             return None
-        return _percentage(report["totals"], "num_statements", "covered_lines", "percent_covered")
-    except (OSError, ValueError, KeyError, TypeError):
+        files = (file["summary"] for file in report["files"].values())
+        return _percentage(report["totals"], files, "num_statements", "covered_lines", "percent_covered")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
 # --- JS/TS: vitest / jest ---
-def _js_frameworks(root: str, package: dict) -> dict[str, list[tuple[str, ...]]]:
+def _js_frameworks(root: str | None, package: dict) -> dict[str, list[tuple[str, ...]]]:
     """The runners that the first conclusive place names, with the settings of each different start."""
     deps = [*package.get("dependencies", {}), *package.get("devDependencies", {})]
     scripts = package.get("scripts", {})
@@ -202,7 +256,8 @@ def _js_frameworks(root: str, package: dict) -> dict[str, list[tuple[str, ...]]]
             return {name: [()] for name in names}
     # A wrapper such as react-scripts brings its own runner, which only a plugin's name gives away.
     words = " ".join((*deps, *scripts.values()))
-    return {name: [()] for name in js_scripts.RUNNERS if name in words and _js_entry(root, name)}
+    # Discovery from a commit has no trusted installed tree to consult.
+    return {name: [()] for name in js_scripts.RUNNERS if name in words and root and _js_entry(root, name)}
 
 
 def _js_folders(root: str):
@@ -298,7 +353,9 @@ def _executed_js(path: str) -> tuple[bool, bool]:
 
 def _read_js_summary(path: str) -> float | None:
     try:
-        with open(path, encoding="utf-8") as f:
-            return _percentage(json.load(f)["total"]["lines"], "total", "covered", "pct")
-    except (OSError, ValueError, KeyError, TypeError):
+        report = _coverage_report(path)
+        total = report["total"]["lines"]
+        files = (file["lines"] for name, file in report.items() if name != "total")
+        return _percentage(total, files, "total", "covered", "pct")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None

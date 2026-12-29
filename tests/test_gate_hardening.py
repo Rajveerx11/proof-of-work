@@ -156,7 +156,12 @@ def test_mixed_coverage_checks_both_suites_against_scalar_baseline(monkeypatch, 
     assert engine.check(str(tmp_path)).passed
     baseline.unlink()
     assert engine.check(str(tmp_path), update_baseline=True).passed
-    assert json.loads(baseline.read_text()) == json.loads(_baseline(90, mixed=True))
+    assert json.loads(baseline.read_text()) == {
+        **json.loads(_baseline(90, mixed=True)), "floors": {"python": 90, "js": 95}}
+    monkeypatch.setattr(runner, "run_tests", lambda *a: TestResult(
+        ran=True, passed=True, coverage=90, js_coverage=91, framework="pytest+vitest"))
+    dropped = engine.check(str(tmp_path))
+    assert not dropped.passed and any(f.rule == "coverage-drop" for f in dropped.findings)
 
 
 def test_mixed_js_coverage_requires_missing_baseline_bootstrap(monkeypatch, tmp_path):

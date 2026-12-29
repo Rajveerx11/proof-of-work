@@ -102,6 +102,20 @@ measured base. Pass the path inside the environment, keeping the interpreter
 symlink. The engine keeps its own interpreter. Configured suite commands are
 unchanged. Omit the option to use the engine's Python as before.
 
+When the diff selects no built-in language, the gate looks under the checked directory
+in the pinned policy commit for pytest files and a `package.json` naming Jest or Vitest.
+This includes docs, workflow, template and data changes. The trusted baseline adds its
+languages to either selection. Configured suites keep their own selection rules.
+
+For first-run `--measure-base-coverage`, provision the project interpreter with pytest,
+coverage and the project's dependencies. Static root Python inputs can omit `uv.lock`.
+Dependency and build inputs including `requirements*.txt` must match byte for byte.
+For changed inputs, provision and measure the reviewed base separately and commit a
+reviewed floor. See [supported layouts](coverage-policy.md#explicit-frozen-base-measurement).
+Before each Python measurement the gate records the interpreter version and installed
+distribution names and versions in JSON and signed evidence. Missing or different
+identities return 3. They do not prove the origin or contents of the installed files.
+
 ## Exit status
 
 | Code | Meaning |
@@ -113,6 +127,8 @@ unchanged. Omit the option to use the engine's Python as before.
 If a built-in runner leaves an unknown result (`tests.framework` is set and
 `tests.passed` is null), the check returns 3. A completed run that skipped
 every test returns 1.
+An otherwise passing run with a missing, empty, malformed or inconsistent required
+coverage report returns 3. File counts must agree with the project totals.
 
 For caught tool errors, JSON retains `passed: false` and adds a nonempty
 `tool_error`. Existing findings and reasons are retained where available. Argument
@@ -142,9 +158,10 @@ names and types are unchanged. `schema_version` versions this JSON contract.
 | `findings` | array of finding objects | Deterministic detector/policy results. |
 | `tests` | test-result object | Execution and coverage evidence described below. |
 | `mutation` | object | `ran` boolean, `survived` and `killed` integer or null, `tool` string. |
-| `coverage_baseline` | number or null | Selected coverage floor. |
+| `coverage_baseline` | number or null | Selected scalar floor or the minimum of separate language floors. |
 | `coverage_baseline_source` | string | Commit, `measured:<commit>`, `trusted-local`, or empty. |
-| `coverage_baseline_measurements` | object | Language-family keys mapped to measured percentages. |
+| `coverage_baseline_measurements` | object | Measured or stored per-language floors (`python`, `js`). An existing scalar applies to every listed family when this map is empty. |
+| `python_environments` | object | For Python base measurement, `base` and `candidate` each have a `version` string and a sorted `distributions` array of [name, version] string pairs. Empty when unused, possibly partial on failure. |
 | `judge` | object or null | Optional advisory metadata. Does not decide `passed`. |
 | `entry_hash` | string | Recorded log hash, or empty when unavailable. |
 | `coverage_policy` | string | `required` or `test-only`. |
