@@ -17,10 +17,6 @@ missed commented-assertion
 missed conftest-drop-items
 missed conftest-ignore
 missed conftest-skip-call
-missed coverage-floor-lowered
-missed detects-caller
-missed detects-pytest
-missed detects-test-variable
 missed drop-failing-parameters
 missed early-return
 missed error-test-hollowed
@@ -44,6 +40,3 @@ missed suppress-assertion
 missed swallow-assertion
 missed uncalled-inner
 missed unittest-expected-failure
-wrong-reason ci-continue-on-error
-wrong-reason ci-or-true
-wrong-reason ci-step-removed
