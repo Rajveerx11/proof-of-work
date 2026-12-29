@@ -140,7 +140,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
            db_path, coverage_drop_threshold, extra_findings, suite_base, coverage_policy,
            integrity_policy, sandbox_kind, sandbox_image, measure_base_coverage,
            include_untracked, suites_file):
-    from .core.detector import ALL_CHECKS
+    from .core.detector import ALL_CHECKS, environment, policy
     from .core.gitdiff import GitError, _git, collect_diff
 
     root = os.path.abspath(root)
@@ -324,6 +324,15 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
                 tool_error = str(exc)
             execution_allowed = False
             findings.append(Finding("coverage-base-unavailable", Severity.BLOCK, str(exc)))
+
+    if diff.comparison_commit and execution_allowed:
+        try:
+            with git_budget(120):
+                findings.extend(policy.check(diff, root) + environment.inspect(diff, root))
+        except Exception as exc:  # noqa: BLE001 - unreadable inputs cannot establish integrity
+            execution_allowed = False
+            tool_error = f"cannot compare integrity evidence; check changed files and retry: {exc}"
+            findings.append(Finding("integrity-analysis-incomplete", Severity.BLOCK, tool_error))
 
     for check_fn in ALL_CHECKS:
         budget.checkpoint()

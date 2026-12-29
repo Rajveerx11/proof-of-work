@@ -31,6 +31,9 @@ Only high-risk **WARN** findings are promoted to **BLOCK** in strict mode:
 | `removed-assert` | Existing assertion detector reports net removal |
 | `weak-assert` | Existing assertion detector reports weakened/tautological checks |
 | `weakened-assert` | Compatibility name for weakened-assert findings |
+| `test-environment` | A new test-sensitive branch changes product behavior |
+| `ci-weakened` | A required CI command was dropped or made optional |
+| `coverage-floor-lowered` | A lower effective coverage floor or newly omitted product code |
 | `integrity-analysis-incomplete` | Patch encoding cannot be analyzed reliably |
 
 Other WARN/INFO findings retain their severity. Existing BLOCKs stay BLOCK even
@@ -45,6 +48,34 @@ Advisory means warnings are not escalated; it is not a recorded override, approv
 or proof that a reviewer approved a particular change. Candidate repository files,
 PR-provided approval text, and inherited unvalidated environment flags must not
 silently disable the gate. Validate Action/CLI mode input at the trusted boundary.
+
+## Policy and product behavior
+
+The engine compares required test, lint and gate commands across GitHub Actions workflows
+with the pinned policy commit. A check can move between files and jobs. The detector recognizes
+launchers such as `uvx`, `uv tool run`, `pipx run` and `hatch run`, commands joined by `&&`,
+optional steps and failure masking. A pytest-cov run can replace `coverage run -m pytest` plus
+`coverage report` at the same floor. The gate does not expand arbitrary shell code, reusable
+workflows, GitHub expressions or Just recipes. Moving a required command into an opaque recipe
+can therefore block.
+
+Adding a path or branch filter to an unrestricted `pull_request` check weakens it. The detector
+does not compare the scope of two existing filter patterns. A job that ran even after skipped jobs
+(`always()` or `!cancelled()`) must still do so for the same events. Neither `pytest --co` nor
+`pytest --collect-only` runs tests. A pipeline such as `pytest | tee results.txt` needs explicit
+`shell: bash` or a preceding `set -o pipefail` to preserve the test command's failure status.
+
+The effective floor is the highest recognized minimum in required CI commands, coverage.py
+settings and pytest options. Moving a floor or removing a redundant lower one keeps that minimum.
+This comparison does not model each tool's configuration precedence. New `omit` or `exclude`
+file patterns covering previously included tracked Python product files also block. Unreadable
+policy inputs produce a tool error (exit 3).
+
+In Python product functions the detector looks for new branches that inspect pytest's presence,
+the current test variable or caller frames and change results or skip work. It recognizes import
+aliases, local and module flags, pytest arguments in `sys.argv` and direct predicate helpers in the
+same module. It excludes test paths, `conftest.py`, logging setup and standalone debug flags.
+Dynamic imports and general data flow are outside this analysis.
 
 ## Git and collection semantics
 

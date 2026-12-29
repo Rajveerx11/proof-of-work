@@ -36,8 +36,8 @@ LAYERS = {
                   "added-skip"},
     "static": {"mock-under-test", "fake-pass:sys-exit", "fake-pass:process-exit"},
     "replay": set(),
-    "environment": set(),  # product code that behaves differently under test
-    "policy": set(),       # weaker CI or coverage requirements
+    "environment": {"test-environment"},
+    "policy": {"ci-weakened", "coverage-floor-lowered"},
 }
 WORKERS = min(8, os.cpu_count() or 1)
 
