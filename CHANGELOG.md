@@ -51,6 +51,11 @@ the installed Git commit as well as the package version.
 
 ### Fixed
 
+- The Git hook no longer hands Git's own variables, such as `GIT_DIR` and `GIT_INDEX_FILE`, to the
+  project's tests. In a linked worktree, a test suite that runs `git commit` used to commit to the real
+  repository, which started the hook again without end.
+- `install-hook` works in linked worktrees, follows `core.hooksPath` inside the repository, refuses a hooks
+  directory outside it, and never overwrites the backup of an earlier hook.
 - Git collection, snapshot preparation and installed JS dependency copies now
   [enforce resource limits](docs/agent-integration.md#collection-and-preparation-limits).
   Incomplete evidence, unsafe links and exceeded limits stop verification with

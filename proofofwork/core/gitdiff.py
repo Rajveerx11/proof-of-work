@@ -29,6 +29,14 @@ _MAX_BYTES = 32 * 1024 * 1024
 _MAX_LINES = 1_000_000
 _MAX_FILES = 25_000
 _MAX_COMPARISONS = 4_000_000
+# Trees that the gate made itself. The caller's repository variables never apply there.
+own_trees: set[str] = set()
+# Git exports these to hooks. They point at the caller's repository, whatever directory a command runs in.
+_REPOSITORY_VARIABLES = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_INTERNAL_SUPER_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE"})
+_READS_INDEX = frozenset({"diff", "ls-files", "rev-parse", "check-attr", "check-ignore"})
 _FULL_CONTEXT = "--unified=2147483647"
 
 _TEST_DIR_MARKERS = ("/tests/", "/test/", "/__tests__/")
@@ -121,7 +129,24 @@ def git_budget(seconds):
         _active.reset(token)
 
 
-def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL):
+def without_repository() -> dict[str, str]:
+    """The environment for a command that must find its own repository, such as the project's tests."""
+    return {name: value for name, value in os.environ.items() if name not in _REPOSITORY_VARIABLES}
+
+
+def _git_environment(cwd: str, command: str) -> dict[str, str]:
+    env = {**without_repository(), "LC_ALL": "C"}
+    if cwd in own_trees:
+        return env
+    # A hook gets GIT_DIR alone, and then Git takes any directory for the top one. Both together are a choice.
+    keep = ["GIT_DIR", "GIT_WORK_TREE"] if {"GIT_DIR", "GIT_WORK_TREE"} <= os.environ.keys() else []
+    # `git commit -a` and `git commit <path>` run the hook with a temporary index that holds the commit.
+    if command in _READS_INDEX and os.environ.get("GIT_INDEX_FILE"):
+        keep.append("GIT_INDEX_FILE")
+    return {**env, **{name: os.path.abspath(os.environ[name]) for name in keep}}
+
+
+def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL, env=None):
     """Drain both pipes on Windows as well as POSIX. Never wait for EOF on overflow."""
     done = queue.SimpleQueue()
     stdout, stderr = bytearray(), bytearray()
@@ -142,7 +167,7 @@ def _run_git(argv, *, cwd, timeout, budget, stdin=subprocess.DEVNULL):
             done.put(None)
 
     process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               stdin=stdin, bufsize=0, env={**os.environ, "LC_ALL": "C"})
+                               stdin=stdin, bufsize=0, env=env)
     try:
         for pipe, output in ((process.stdout, stdout), (process.stderr, stderr)):
             threading.Thread(target=read, args=(pipe, output), daemon=True).start()
@@ -184,7 +209,7 @@ def _git(root: str, *args: str) -> str:
     return _git_with_input(root, None, *args)
 
 
-def _git_with_input(root: str, data: str | None, *args: str) -> str:
+def _git_with_input(root: str, data: str | None, *args: str, index: str | None = None) -> str:
     """Run git plumbing; raise on errors so an incomplete diff cannot pass."""
     phase = _active.get() or _Budget(_COLLECTION_SECONDS)
     cleanup = args[:2] == ("worktree", "remove")
@@ -201,6 +226,8 @@ def _git_with_input(root: str, data: str | None, *args: str) -> str:
             cp = _run_git(
                 ["git", "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", *args],
                 cwd=root, timeout=timeout, budget=phase, stdin=stdin,
+                env={**_git_environment(str(root), next((arg for arg in args if not arg.startswith("-")), "")),
+                     **({"GIT_INDEX_FILE": index} if index else {})},
             )
             check_budget.remaining(float("inf"), cleanup=cleanup)
     except check_budget.BudgetExceeded:

@@ -128,10 +128,24 @@ def test_snapshot_size_checked_before_checkout(repo, monkeypatch, capsys, staged
     assert not any(call[:2] == ("worktree", "add") for call in calls)
 
 
-def test_skipped_index_file_blocks_snapshot(repo, capsys):
-    git(repo, "update-index", "--skip-worktree", "tracked.py")
+def test_skipped_index_file_blocks_snapshot(repo, monkeypatch, capsys):
+    original = gitdiff._git
+
+    def skip(root, *args):
+        if args[0] == "checkout-index":  # Git leaves out files with this flag and still succeeds
+            original(root, "update-index", "--skip-worktree", "tracked.py")
+        return original(root, *args)
+
+    monkeypatch.setattr(gitdiff, "_git", skip)
     code, result = invoke(repo, capsys, "--staged")
     assert code == 3 and "tracked.py" in result["tool_error"]
+
+
+def test_snapshot_has_the_committed_files_that_the_worktree_skips(repo):
+    git(repo, "update-index", "--skip-worktree", "tracked.py")
+    (repo / "tracked.py").unlink()
+    with engine._snapshot(str(repo), "HEAD", set(), staged=True) as (snapshot, _):
+        assert (Path(snapshot) / "tracked.py").read_text() == "value = 1\n"
 
 
 def special_file(path):
@@ -331,7 +345,9 @@ def test_staged_snapshot_from_nested_root(repo):
     git(project, "add", "module.py")
     (project / "module.py").write_bytes(b"unstaged")
     with engine._snapshot(str(project), "HEAD", set(), staged=True) as (snapshot, _):
-        assert (Path(snapshot) / "project/module.py").read_text() == "answer = 42\n"
+        # Tests run in the checked directory, with the rest of the repository around it.
+        assert (Path(snapshot) / "module.py").read_text() == "answer = 42\n"
+        assert (Path(snapshot).parent / "tracked.py").read_text() == "value = 1\n"
 
 
 @pytest.mark.parametrize("external", [True, False])
@@ -394,20 +410,21 @@ def test_staged_shrinking_filter(repo):
         assert (Path(snapshot) / "fixture.txt").read_text() == "content\n"
 
 
-def test_incomplete_batch_sizes_block_before_checkout(repo, monkeypatch):
+@pytest.mark.parametrize("staged", [True, False])
+def test_incomplete_batch_sizes_block_before_checkout(repo, monkeypatch, staged):
     original = gitdiff._run_git
 
     def truncate(argv, **kwargs):
         assert "worktree" not in argv
         result = original(argv, **kwargs)
-        if "cat-file" in argv:
-            result.stdout = result.stdout.splitlines(keepends=True)[0]
+        if "ls-tree" in argv:
+            result.stdout = result.stdout[:-1]
         return result
 
     monkeypatch.setattr(gitdiff, "_run_git", truncate)
     with (
-        pytest.raises(engine._DependencyUnavailable, match="incomplete Git object sizes"),
-        engine._snapshot(str(repo), "HEAD", set(), staged=True),
+        pytest.raises(engine._DependencyUnavailable, match="incomplete Git snapshot listing"),
+        engine._snapshot(str(repo), "HEAD", set(), staged=staged),
     ):
         pytest.fail("ran without all object sizes")
 

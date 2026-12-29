@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .core import budget
 from .core.budget import BudgetExceeded
-from .core.gitdiff import _Budget, _reparse, git_budget, regular_chunks
+from .core.gitdiff import _Budget, _reparse, git_budget, own_trees, regular_chunks
 from .core.sandbox import RequiredCommands, SandboxError
 from .types import Diff, Finding, MutationResult, Severity, TestResult, Verdict
 
@@ -762,76 +762,111 @@ def _run_configured_tests(root: str, suites: list[dict], commit: str, *,
                           source_root=root, env=env)
 
 
-def _snapshot_paths(root, ref, staged, budget):
+def _snapshot_paths(root, ref, budget):
     """Bound checkout before materializing blobs. Count repeated objects per path."""
-    from .core.gitdiff import _git, _git_with_input
+    from .core.gitdiff import _git
 
-    listing = (_git(root, "ls-files", "--full-name", "-s", "-z") if staged else
-               _git(root, "ls-tree", "--full-tree", "-r", "-z", "-l", ref))
+    listing = _git(root, "ls-tree", "--full-tree", "-r", "-z", "-l", ref)
     if listing and not listing.endswith("\0"):
         raise _DependencyUnavailable("incomplete Git snapshot listing; check the index and retry")
     if listing.count("\0") > _SNAPSHOT_FILES:
         raise _DependencyUnavailable(f"snapshot exceeded {_SNAPSHOT_FILES} files; reduce the tree and retry")
     paths = {}
-    objects = []
     for record in listing.split("\0")[:-1]:
         budget.remaining()
         header, _, path = record.partition("\t")
         fields = header.split()
-        if not path or path in paths or len(fields) != (3 if staged else 4):
+        if not path or path in paths or len(fields) != 4:
             raise _DependencyUnavailable(f"invalid snapshot entry {path!r}; check the index and retry")
         mode = fields[0]
-        if staged and fields[2] != "0":
-            raise _DependencyUnavailable(f"unmerged snapshot entry {path!r}; resolve conflicts and retry")
         if mode == "160000":
             # A gitlink names a commit in another repository. Git leaves an empty directory.
             continue
         if mode not in {"100644", "100755", "120000"}:
             raise _DependencyUnavailable(f"unsupported snapshot entry {path!r}; check the index and retry")
-        if staged:
-            objects.append(fields[1] + "\n")
-            paths[path] = 0
-        else:
-            if fields[1] != "blob" or not fields[3].isdigit():
-                raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the tree and retry")
-            paths[path] = int(fields[3])
-
-    if objects:
-        output = _git_with_input(root, "".join(objects), "cat-file", "--batch-check=%(objecttype) %(objectsize)")
-        if not output.endswith("\n") or output.count("\n") != len(objects):
-            raise _DependencyUnavailable("incomplete Git object sizes; check the index and retry")
-        for path, line in zip(paths, output.splitlines(), strict=True):
-            budget.remaining()
-            kind, _, length = line.partition(" ")
-            if kind != "blob" or not length.isdigit():
-                raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the index and retry")
-            paths[path] = int(length)
+        if fields[1] != "blob" or not fields[3].isdigit():
+            raise _DependencyUnavailable(f"missing snapshot blob for {path!r}; check the tree and retry")
+        paths[path] = int(fields[3])
     if sum(paths.values()) > _SNAPSHOT_BYTES:
         raise _DependencyUnavailable(f"snapshot exceeded {_SNAPSHOT_BYTES} bytes; reduce the tree and retry")
     return paths
 
 
+def _links(path):
+    """Every link on the way to `path`, each one inside a real directory."""
+    # Windows drops `name/..` before it follows links. Other systems follow the link first.
+    path = Path(os.path.abspath(path)) if os.name == "nt" else Path(path).absolute()
+    folder, parts = Path(path.anchor), list(path.parts[1:])
+    while parts:
+        part = parts.pop(0)
+        step = folder.parent if part == ".." else folder / part
+        if step.is_symlink():
+            yield step
+            target = os.readlink(step)
+            if os.name == "nt":  # it can add a prefix that makes the same path look like another one
+                target = target.replace("\\\\?\\UNC\\", "\\\\").removeprefix("\\\\?\\")
+            parts[:0] = Path(target).parts
+        else:
+            folder = step
+
+
+def _project_directory(root):
+    """The checked directory below the repository top, which must name the same one in every commit."""
+    from .core.gitdiff import _git
+
+    top = Path(_git(root, "rev-parse", "--show-toplevel").removesuffix("\n")).resolve()
+    prefix = _git(root, "rev-parse", "--show-prefix").removesuffix("\n")  # fails when links lead nowhere
+    for link in _links(root):
+        if link.parent.resolve().is_relative_to(top):
+            raise _DependencyUnavailable(f"{link} is a link, which another commit can point elsewhere; "
+                                         "use the real directory for --root")
+    return prefix
+
+
+def _proposed_tree(root, directory):
+    """What Git would commit. It leaves out files that are only marked with `git add --intent-to-add`."""
+    from .core.gitdiff import _git, _git_with_input
+
+    source = os.path.join(root, _git(root, "rev-parse", "--git-path", "index").removesuffix("\n"))
+    index = os.path.join(directory, "index")  # Git updates the index it reads here, so use a copy
+    if os.path.exists(source):
+        shutil.copyfile(source, index)
+    return _git_with_input(root, None, "write-tree", index=index).strip()
+
+
 @contextmanager
 def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
-    """Share preparation limits across checkout, validation and installed packages."""
+    """Yield `root` inside a checkout of the whole repository, with one limit for all preparation."""
     from .core.gitdiff import _git
 
     with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
+        directory = os.path.realpath(directory)  # Git reports real paths, and on macOS this one is a link
         snapshot = os.path.join(directory, "tree")
         created = False
+        project = os.path.join(snapshot, _project_directory(root))
+        own_trees.update((snapshot, project))
         try:
             with git_budget(_PREPARATION_SECONDS) as budget:
-                expected = _snapshot_paths(root, ref, staged, budget)
+                tree = _proposed_tree(root, directory) if staged else ref
+                expected = _snapshot_paths(root, tree, budget)
                 options = ["--no-checkout"] if staged else []
                 _git(root, "worktree", "add", "--detach", *options, snapshot, ref)
                 created = True
                 if staged:
-                    _git(root, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
-                _prepare_staged_dependencies(root, snapshot, languages, expected=expected,
+                    # Tests that ask Git for the tracked files see those of the candidate.
+                    _git(snapshot, "read-tree", tree)
+                    _git(snapshot, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
+                if not os.path.isdir(project):
+                    raise _DependencyUnavailable("the checked directory is not in the commit; check --root and retry")
+                if link := next(_links(project), None):
+                    raise _DependencyUnavailable(f"{os.path.relpath(link, snapshot)} is a link in the commit; "
+                                                 "use the real directory for --root")
+                _prepare_staged_dependencies(root, snapshot, languages, project=project, expected=expected,
                                              budget=budget, base=not staged)
-                env = _staged_python_env(root, snapshot, directory) if "python" in languages else None
-            yield snapshot, env
+                env = _staged_python_env(root, project, directory) if "python" in languages else None
+            yield project, env
         finally:
+            own_trees.difference_update((snapshot, project))
             if created or os.path.isfile(os.path.join(snapshot, ".git")):
                 try:
                     _git(root, "worktree", "remove", "--force", snapshot)
@@ -925,10 +960,11 @@ def _check_short_files(root, paths):
                                          "check Git filters and free space and retry")
 
 
-def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str], *,
+def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str], *, project=None,
                                  expected=None, budget=None, base=False) -> None:
     """Check the actual checkout, then add only compatible installed dependencies."""
     budget = budget or _Budget(_PREPARATION_SECONDS)
+    project = project or snapshot
     tree = Path(snapshot).resolve()
     size = 0
     short = []
@@ -960,9 +996,9 @@ def _prepare_staged_dependencies(root: str, snapshot: str, languages: set[str], 
     if short:
         _check_short_files(snapshot if base else root, short)
     if base:
-        _check_base_dependencies(root, snapshot, languages, budget)
+        _check_base_dependencies(root, project, languages, budget)
     if languages.intersection({"js", "ts"}):
-        _copy_packages(root, snapshot, budget)
+        _copy_packages(root, project, budget)
         # Previously dangling links can now traverse newly installed package links.
         for path, info in links:
             budget.remaining()
