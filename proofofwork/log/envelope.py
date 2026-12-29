@@ -32,6 +32,7 @@ def build_envelope(subject: str, verdict: Verdict) -> dict:
             "policy_commit": verdict.base_commit,
             "comparison_commit": verdict.comparison_commit,
             "candidate_commit": verdict.candidate_commit,
+            "replay": {key: verdict.replay.get(key, "") for key in ("status", "commit")},
             "tests_passed": verdict.tests.passed,
             "coverage_policy": verdict.coverage_policy,
             "coverage_baseline_source": verdict.coverage_baseline_source,

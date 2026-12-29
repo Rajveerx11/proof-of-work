@@ -194,6 +194,7 @@ class Reporter:
             unfinished.update(test for test, outcome in self.tests.items() if outcome == "not-run")
             with open(self.path, "w", encoding="utf-8") as f:
                 json.dump({"version": 1, "exitstatus": int(exitstatus), "tests": self.tests,
+                           "rootdir": str(session.config.rootpath),
                            "rewritten": sorted(self.rewritten), "unfinished": sorted(unfinished),
                            "deselected": sorted(self.deselected),
                            "collection_errors": sorted(self.innermost.collection_errors)}, f)

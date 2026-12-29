@@ -10,6 +10,7 @@ HIGH_RISK_INTEGRITY_RULES = frozenset({
     "deleted-test", "test-path-removed", "removed-test-fn", "added-skip", "removed-assert",
     "weak-assert", "weakened-assert", "integrity-analysis-incomplete",
     "ci-weakened", "coverage-floor-lowered", "test-environment",
+    "replay-regression", "replay-lost-test",
 })
 
 

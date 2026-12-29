@@ -111,6 +111,8 @@ class Verdict:
     tool_error: str = ""               # incomplete gate evidence; CLI exit 3
     comparison_commit: str = ""
     candidate_commit: str = ""
+    # status, commit, changed_inputs, regressions and runs; see docs/agent-integration.md
+    replay: dict = field(default_factory=lambda: {"status": "not-run"})
     python_environments: dict[str, dict] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -123,6 +125,7 @@ class Verdict:
             "policy_commit": self.base_commit,
             "comparison_commit": self.comparison_commit,
             "candidate_commit": self.candidate_commit,
+            "replay": self.replay,
             "tool_error": self.tool_error,
             "passed": self.passed,
             "reasons": self.reasons,

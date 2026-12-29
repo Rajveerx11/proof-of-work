@@ -133,6 +133,54 @@ def _load_record(path: str) -> dict | None:
     return None
 
 
+def repository_tests(record: dict, project: str, prefix: str) -> dict[str, str]:
+    """The outcome of each test by its path in the repository.
+
+    pytest names tests from the directory of its settings, which can be above or below the checked one.
+    `prefix` is the checked directory `project` below the repository top.
+    """
+    top = os.path.realpath(os.path.join(project, os.path.relpath(".", prefix or ".")))
+    start = os.path.relpath(os.path.realpath(record.get("rootdir", project)), top)
+    tests = {}
+    for test, outcome in record["tests"].items():
+        path, separator, name = test.partition("::")
+        tests[Path(os.path.normpath(os.path.join(start, path))).as_posix() + separator + name] = outcome
+    return tests
+
+
+def _answer(run: RunOutput, record: dict | None) -> tuple[bool, int]:
+    """Whether pytest came to an answer, good or bad, instead of being stopped, and its exit code.
+
+    0: all passed or skipped, 1: some failed, 5: none collected. Tests that cannot be collected make
+    pytest stop with another code, which is an answer too. Code 1 or 5 is none when tests are missing
+    and nothing failed.
+    """
+    if record is None:
+        return False, run.code
+    # A project hook can change the exit code, so use the recorded one when it says more.
+    code = record["exitstatus"] if run.code in (0, 1, 5) else run.code
+    stopped = code != 0 and record["unfinished"] and not record["rewritten"] and "failed" not in record["tests"].values()
+    return not run.timed_out and (bool(record["collection_errors"]) or (code in (0, 1, 5) and not stopped)), code
+
+
+def run_original_tests(sandbox: Sandbox, root: str, config: str,
+                       env: dict[str, str] | None = None) -> tuple[dict | None, str]:
+    """Run pytest with a chosen settings file. Return what each test did, or None, and the output."""
+    root = os.path.abspath(root)
+    python, activated = project_python()
+    env = {**activated, **(env or {}), "COVERAGE_PROCESS_START": "", "COVERAGE_PROCESS_CONFIG": ""}
+    with tempfile.TemporaryDirectory(prefix="proofofwork-replay-run-") as directory:
+        module, path, run_env = _pytest_reporter(directory, env)
+        # Run everything, so that one failure cannot hide the state of the other tests.
+        # pytest starts from the directory of its settings, which can be above the checked one.
+        settings = os.path.normpath(os.path.join(root, config))
+        run = sandbox.run([python, "-m", "pytest", "-q", "-p", module, "-c", settings,
+                           "--rootdir", os.path.dirname(settings), "--maxfail=0", "--continue-on-collection-errors"],
+                          cwd=root, env=run_env)
+        record = _load_record(path)
+        return (record if _answer(run, record)[0] else None), _tail(run)
+
+
 def _read_pytest_report(record: dict | None) -> tuple[bool, str, list[str]]:
     """Return whether any test ran, why the record does not support a pass ("" if it does), and failed tests."""
     if record is None:
@@ -180,14 +228,7 @@ def _run_python(sandbox: Sandbox, root: str, *, env: dict[str, str] | None = Non
         executed, problem, failed = _read_pytest_report(record)
         if problem:
             detail += "\n" + problem
-        # A project hook can change the exit code, so use the recorded one when it says more.
-        code = record["exitstatus"] if record and run.code in (0, 1, 5) else run.code
-        # 0: all passed or skipped, 1: some failed, 5: none collected. Tests that cannot be collected
-        # make pytest stop with another code, which is a result. Any other stop is not one, and neither
-        # is code 1 or 5 when tests are missing and nothing failed.
-        stopped = record is not None and code != 0 and record["unfinished"] and not (failed or record["rewritten"])
-        finished = (record is not None and not run.timed_out
-                    and (bool(record["collection_errors"]) or (code in (0, 1, 5) and not stopped)))
+        finished, code = _answer(run, record)
         if not finished:
             detail += f"\npytest did not finish (exit code {code})"
         return TestResult(ran=executed, passed=(run.code == code == 0 and not problem) if finished else None,

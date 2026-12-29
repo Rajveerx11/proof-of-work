@@ -139,7 +139,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
           suite_base: str | None = None, coverage_policy: str = "required",
           integrity_policy: str = "strict", sandbox_kind: str = "local",
           sandbox_image: str | None = None, measure_base_coverage: bool = False,
-          include_untracked: bool = False, suites_file: str | None = None,
+          include_untracked: bool = False, replay: bool = True, suites_file: str | None = None,
           time_budget: int = budget.DEFAULT_SECONDS,
           test_python: str | None = None) -> Verdict:
     """Run the full gate against a changeset and return a fact-based Verdict."""
@@ -149,7 +149,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
             return _check(root, base_ref, staged, run_tests, run_mutation, use_judge,
                           update_baseline, db_path, coverage_drop_threshold, extra_findings,
                           suite_base, coverage_policy, integrity_policy, sandbox_kind,
-                          sandbox_image, measure_base_coverage, include_untracked, suites_file)
+                          sandbox_image, measure_base_coverage, include_untracked, replay, suites_file)
     except (BudgetExceeded, KeyboardInterrupt) as exc:
         detail = str(exc) or "check interrupted; rerun to obtain complete evidence"
         return Verdict(passed=False, reasons=[detail], tool_error=detail,
@@ -163,7 +163,7 @@ def check(root: str = ".", base_ref: str = "HEAD", *, staged: bool = False,
 def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_baseline,
            db_path, coverage_drop_threshold, extra_findings, suite_base, coverage_policy,
            integrity_policy, sandbox_kind, sandbox_image, measure_base_coverage,
-           include_untracked, suites_file):
+           include_untracked, replay, suites_file):
     from .core.detector import ALL_CHECKS, environment, policy
     from .core.gitdiff import GitError, _git, collect_diff
     from .core.runner import python_environment
@@ -479,6 +479,23 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
             if isinstance(exc, (GitError, _DependencyUnavailable, SandboxError, OSError)):
                 tool_error = str(exc)
             findings.append(Finding("test-execution-error", Severity.BLOCK, str(exc)))
+    replayed = {"status": "not-run"}
+    # Collection always pins the comparison commit; only a diff built by hand has none.
+    if (run_tests and diff.comparison_commit and not configured and execution_allowed and tests.passed is True
+            and "python" in execution_languages):
+        budget.checkpoint()
+        if replay:
+            try:
+                replayed, replay_findings = _replay(root, diff, staged=staged)
+                findings.extend(replay_findings)
+            except Exception as exc:  # noqa: BLE001 - replay that cannot finish proves nothing
+                replayed = {"status": "inconclusive", "commit": diff.comparison_commit}
+                tool_error = tool_error or f"original-test replay did not finish: {exc}"
+                findings.append(Finding("replay-error", Severity.BLOCK, tool_error))
+        else:
+            replayed = {"status": "off"}
+            findings.append(Finding("replay-opt-out", Severity.INFO,
+                                    "replay is off: original tests NOT checked against this change"))
     if coverage_policy == "test-only":
         # Opt-out evidence must never retain apparently verified measurement numbers.
         tests = replace(tests, coverage=None, js_coverage=None)
@@ -541,6 +558,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
                       coverage_baseline_source=baseline_source,
                       base_commit=diff.base_commit, tool_error=tool_error,
                       comparison_commit=diff.comparison_commit, candidate_commit=diff.candidate_commit,
+                      replay=replayed,
                       python_environments=python_environments,
                       coverage_baseline_measurements=baseline_measurements)
 
@@ -616,6 +634,129 @@ def _walk(root, budget, label, limit, skip=()):
                 if stat.S_ISDIR(info.st_mode) and not _reparse(info):
                     pending.append(path)
                 yield path, info
+
+
+def _untracked(top: str) -> set[str]:
+    paths = _git_paths(top, "--others", "--exclude-standard")
+    return {path for path in paths if not path.startswith(".proofofwork/")}
+
+
+def _git_paths(top: str, *options: str) -> set[str]:
+    from .core.gitdiff import _git
+    return {path for path in _git(top, "ls-files", "-z", *options).split("\0") if path}
+
+
+def _copy_worktree(top: str, snapshot: str, budget) -> None:
+    """Copy tracked and new files as they are on disk, without ignored ones."""
+    size = 0
+    for name in sorted(_git_paths(top, "--cached") | _untracked(top)):
+        source = Path(top) / name
+        try:
+            info = source.lstat()
+        except (FileNotFoundError, NotADirectoryError):  # deleted in the work tree
+            continue
+        entries = [(source, info)]
+        if stat.S_ISDIR(info.st_mode):  # a submodule or nested repository
+            entries = _walk(source, budget, name, _SNAPSHOT_FILES, {".git"})
+        for path, info in entries:
+            budget.remaining()
+            if stat.S_ISDIR(info.st_mode):
+                continue
+            size += info.st_size
+            if size > _SNAPSHOT_BYTES:
+                raise _DependencyUnavailable(f"work tree exceeded {_SNAPSHOT_BYTES} bytes; reduce the tree and retry")
+            target = Path(snapshot) / path.relative_to(top)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target, follow_symlinks=False)
+
+
+def _replay(root: str, diff: Diff, *, staged: bool) -> tuple[dict, list[Finding]]:
+    """Run the original tests on the changed code, and on the original code when results need comparing."""
+    from .core.gitdiff import _git, _git_with_input
+    from .core.replay import is_clean, overlay, plan, regressions
+    from .core.runner import repository_tests, run_original_tests
+
+    top = _git(root, "rev-parse", "--show-toplevel").rstrip("\r\n")
+    changed = {path for f in diff.files for path in (f.path, f.old_path if f.status == "R" else "") if path}
+    if not staged:
+        changed |= _untracked(top)
+    original = plan(root, diff.comparison_commit, changed, staged=staged)
+    result = {"status": "not-needed", "commit": original.commit,
+              "changed_inputs": list(original.changed[:100]), "regressions": [], "runs": 0}
+    if not original.changed:
+        return result, []  # the suite that just passed is the original one
+    if not original.restore:
+        return {**result, "status": "no-original-tests"}, []
+
+    def run(populate) -> tuple[dict | None, str]:
+        result["runs"] += 1
+        def fill(snapshot, budget):
+            populate(snapshot, budget)
+            overlay(original, snapshot)
+            # Tests that ask Git for the tracked files must not get the ones that are gone.
+            _git_with_input(snapshot, _git(snapshot, "ls-files", "--deleted", "-z"),
+                            "update-index", "--remove", "-z", "--stdin")
+
+        with _snapshot(root, diff.candidate_commit, {"python"}, staged=staged, populate=fill) as (snapshot, env):
+            config = os.path.relpath(original.config, original.prefix or ".")
+            record, output = run_original_tests(RequiredCommands(), snapshot, config, env)
+            if record:
+                record["tests"] = repository_tests(record, snapshot, original.prefix)
+            return record, output
+
+    def changed_code(snapshot, budget) -> None:
+        tree = _proposed_tree(root, os.path.dirname(snapshot))
+        _snapshot_paths(root, tree, budget)
+        _git(snapshot, "read-tree", tree)
+        if staged:
+            _git(snapshot, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
+        else:
+            _copy_worktree(top, snapshot, budget)
+
+    def original_code(snapshot, budget) -> None:
+        _snapshot_paths(root, original.commit, budget)
+        _git(snapshot, "checkout", original.commit, "--", ".")
+
+    replayed, output = run(changed_code)
+    if replayed is None:
+        raise ValueError("the original tests left no record on the changed code: " + output[-500:])
+    if is_clean(replayed):
+        return {**result, "status": "preserved"}, []
+    reference, output = run(original_code)
+    if reference is None:
+        raise ValueError("the original tests left no record on the original code: " + output[-500:])
+    if not reference["tests"] and not reference["collection_errors"] and not replayed["tests"]:
+        return {**result, "status": "no-original-tests"}, []
+    if "passed" not in reference["tests"].values():
+        raise ValueError("no original test passes on the original code in this environment, so there is "
+                         "nothing to compare. A file that Git ignores may be missing: " + output[-500:])
+    lost = regressions(reference, replayed)
+    if lost:
+        again, _ = run(changed_code)
+        if again is None or regressions(reference, again) != lost:
+            raise ValueError("original tests gave different results in two identical runs: "
+                             + ", ".join(sorted(lost)[:5]))
+        findings = []
+        for rule, tests, problem in (
+                ("replay-regression", sorted(t for t, after in lost.items() if after == "failed"),
+                 "fail on the changed code"),
+                ("replay-lost-test", sorted(t for t, after in lost.items() if after != "failed"),
+                 "no longer run on the changed code")):
+            if tests:
+                findings.append(Finding(
+                    rule, Severity.WARN, f"{len(tests)} original test(s) {problem}: {', '.join(tests[:5])}. "
+                    "Restore the behavior, or have a person approve the change", file=tests[0].split("::")[0]))
+        return {**result, "status": "regressed", "regressions": sorted(lost)[:100]}, findings
+    failing = sorted(t for t, outcome in replayed["tests"].items() if outcome == "failed")
+    failing += replayed["collection_errors"]
+    if failing:
+        if any(_dependency_input(path) for path in changed):
+            raise ValueError("original tests fail before and after the change, and its dependencies changed, "
+                             "so the installed packages may not fit the original code: " + ", ".join(failing[:5]))
+        return {**result, "status": "preserved"}, [Finding(
+            "replay-existing-failure", Severity.INFO,
+            f"{len(failing)} original test(s) already failed before the change: {', '.join(failing[:5])}")]
+    return {**result, "status": "preserved"}, []
 
 
 def _dependency_input(path: str) -> bool:
@@ -897,8 +1038,11 @@ def _proposed_tree(root, directory):
 
 
 @contextmanager
-def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
-    """Yield `root` inside a checkout of the whole repository, with one limit for all preparation."""
+def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool, populate=None):
+    """Yield `root` inside a checkout of the whole repository, with one limit for all preparation.
+
+    `populate(snapshot, budget)` fills the checkout with something other than the index or `ref`.
+    """
     from .core.gitdiff import _git
 
     with tempfile.TemporaryDirectory(prefix="proofofwork-snapshot-") as directory:
@@ -909,12 +1053,16 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
         own_trees.update((snapshot, project))
         try:
             with git_budget(_PREPARATION_SECONDS) as budget:
-                tree = _proposed_tree(root, directory) if staged else ref
-                expected = _snapshot_paths(root, tree, budget)
-                options = ["--no-checkout"] if staged else []
+                expected = None
+                if populate is None:
+                    tree = _proposed_tree(root, directory) if staged else ref
+                    expected = _snapshot_paths(root, tree, budget)
+                options = ["--no-checkout"] if staged or populate else []
                 _git(root, "worktree", "add", "--detach", *options, snapshot, ref)
                 created = True
-                if staged:
+                if populate:
+                    populate(snapshot, budget)
+                elif staged:
                     # Tests that ask Git for the tracked files see those of the candidate.
                     _git(snapshot, "read-tree", tree)
                     _git(snapshot, "checkout-index", "--all", "--prefix=" + snapshot + os.sep)
@@ -924,7 +1072,7 @@ def _snapshot(root: str, ref: str, languages: set[str], *, staged: bool):
                     raise _DependencyUnavailable(f"{os.path.relpath(link, snapshot)} is a link in the commit; "
                                                  "use the real directory for --root")
                 _prepare_staged_dependencies(root, snapshot, languages, project=project, expected=expected,
-                                             budget=budget, base=not staged)
+                                             budget=budget, base=not staged and populate is None)
                 env = _staged_python_env(root, project, directory) if "python" in languages else None
             yield project, env
         finally:
@@ -1132,7 +1280,9 @@ def _decide(findings: list[Finding], tests: TestResult, *,
     for f in blocked:
         reasons.append(f"BLOCK {f.rule}: {f.message}")
     if tests_failed:
-        reasons.append("tests failed on a clean re-run")
+        named, more = tests.failed_tests[:5], len(tests.failed_tests) - 5
+        reasons.append("tests failed on a clean re-run" + (": " + ", ".join(named) if named else "")
+                       + (f" and {more} more" if more > 0 else ""))
     elif tests_missing:
         reasons.append(f"BLOCK tests-unavailable: {tests.raw or 'no successful test run'}")
     for f in findings:

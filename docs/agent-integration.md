@@ -152,6 +152,7 @@ names and types are unchanged. `schema_version` versions this JSON contract.
 | `policy_commit` | string | Alias of `base_commit`, the reviewed policy source. |
 | `comparison_commit` | string | Unique merge base of the policy and candidate commits used for the diff. |
 | `candidate_commit` | string | Captured `HEAD`. Local working-tree, staged and untracked edits are outside this commit ID. |
+| `replay` | object | Original-test replay. See below. |
 | `tool_error` | string | Empty for a completed verdict. Otherwise incomplete-check reason (exit 3). |
 | `passed` | boolean | Gate decision. False on tool errors. |
 | `reasons` | array of strings | Human-readable decision reasons. |
@@ -176,6 +177,21 @@ continue to verify without the new fields.
 
 A finding object has string fields `rule`, `message`, `file`, `evidence` and
 `severity` (`block`, `warn`, `info`), plus integer `line` (0 when unavailable).
+
+The `replay` object always has `status`:
+
+| `status` | Meaning |
+| --- | --- |
+| `not-needed` | No reviewed test input changed, so the suite that passed is the original one. |
+| `preserved` | Every original test that passed before still passes on the changed code. |
+| `regressed` | Some do not. `replay-regression` or `replay-lost-test` names them. |
+| `no-original-tests` | The comparison commit has no tests to run. |
+| `inconclusive` | Replay could not compare. The check exits 3. |
+| `off` | `--no-replay` was used. |
+| `not-run` | Replay does not apply: no tests ran, they failed, or the project uses configured suites or only JavaScript. |
+
+When replay looked at the change it also has `commit`, `changed_inputs` and `regressions` (at most 100
+each) and `runs`, the number of extra test runs. The signed evidence holds `status` and `commit`.
 
 The test-result object has:
 

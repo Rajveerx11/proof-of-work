@@ -32,6 +32,10 @@ the installed Git commit as well as the package version.
   cleanup and signing. The default is 1800 seconds. Budget exhaustion and
   incomplete execution evidence return 3. Completed test failures, missing
   frameworks and runs with no executed tests still return 1.
+- **Original-test replay** for pytest projects. When a change edits test inputs, the gate also runs
+  the tests as they were before the change against the changed code, and names each original test
+  that no longer passes or no longer runs. A change that leaves test inputs alone costs nothing
+  extra. `--no-replay` turns it off and records that. The verdict gains a `replay` object.
 - `check --include-untracked` reads non-ignored new files without changing Git
   metadata. It cannot combine with `--staged`.
 - `check --suites-file PATH` loads operator-owned suite definitions with the same

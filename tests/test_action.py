@@ -119,6 +119,20 @@ def test_action_strict_policy_fixture(policy, expected_code, expected_flag):
         assert b"Invalid integrity policy" in result.stderr
 
 
+@pytest.mark.parametrize("setting, expected_code, expected_flag", [
+    ("true", 0, False), ("false", 0, True), ("no", 1, False), ("false; echo injected", 1, False),
+])
+def test_action_replay_input(setting, expected_code, expected_flag):
+    action = _action()
+    assert action["inputs"]["replay"]["default"] == "true"
+    gate = next(step for step in action["runs"]["steps"] if step.get("name") == "Run gate")
+    assert gate["env"]["REPLAY"] == "${{ inputs.replay }}"
+    result = _run_gate(REPLAY=setting)
+    assert result.returncode == expected_code, result.stderr
+    assert (b"ARG:--no-replay\n" in result.stdout) == expected_flag
+    assert (b"Invalid replay input" in result.stderr) == bool(expected_code)
+
+
 def test_release_attaches_evidence_matching_the_release_tag():
     workflow_path = Path(__file__).parents[1] / ".github" / "workflows" / "release.yml"
     workflow = workflow_path.read_text(encoding="utf-8")
