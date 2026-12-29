@@ -1,8 +1,5 @@
 # Cases the gate gets wrong today, as "<outcome> <case>". This list must match the score exactly.
 # Remove a line when a change fixes the case. Never add one without review: it means the gate got worse.
-false-block ci-adds-lint
-false-block docs-about-asserts
-false-block docs-only
 false-block extract-helper
 false-block merge-assertions
 false-block parametrize

@@ -136,8 +136,20 @@ and `3` for a tool error. See the [JSON and agent integration contract](docs/age
   Python projects need `pytest` and `coverage` installed, on Python 3.9 or later. JS projects need `npm ci` (or another locked install that
   creates `node_modules`) with Jest or Vitest; if both are installed, the
   `test` script must name one. For a project in a subdirectory, set `working-directory`. `pull_request`, `merge_group` and `push` supply the base
-  commit; for other events set the `base` input. Measuring the base needs `uv.lock` or a JS lockfile, see
-  [coverage policy](docs/coverage-policy.md).
+  commit. For other events set the `base` input. JS base measurement needs a lockfile.
+  Python can also use a separately provisioned environment with unchanged static dependency
+  and build inputs. See the [coverage policy](docs/coverage-policy.md).
+
+On a first run with no reviewed floor, compare against a trusted commit without writing a baseline.
+For example, with the project's dependencies, pytest and coverage installed in `.venv`, run
+
+```bash
+proof-of-work check --base "$REVIEWED_BASE_SHA" --measure-base-coverage --test-python .venv/bin/python
+```
+
+Without `--test-python`, the gate uses its own Python. A static Python project can omit
+`uv.lock` when both trees have identical inputs, including `requirements*.txt`. If they
+differ, provision the reviewed base separately and review a committed floor first.
 
 Source-tree flags include `--staged`, `--base <ref>`, `--suite-base <reviewed-ref>`,
 `--measure-base-coverage`, `--coverage-policy required|test-only`,
@@ -210,15 +222,12 @@ or unavailable, or if another gate check fails; it never updates a baseline to a
 a drop. A fresh clone using the hook must bootstrap its own local baseline or receive
 the reviewed committed baseline. Staged tests run in a temporary Git worktree over the
 index content, with ignored `node_modules` copied from the working tree only when
-a JS/TS suite is required. A valid trusted baseline's language families remain
-required even for documentation/workflow-only changes; changed language families
-are added, never replaced. Mixed Python and JS/TS changes require both suites. Python
-coverage and JS/TS coverage are kept separate, not averaged: when both are measured,
-each is conservatively compared with the existing scalar baseline. A material drop in
-either blocks. This scalar baseline does not capture independent per-language history,
-so a JS/TS suite with a historically lower coverage percentage may be blocked even
-without a regression. When a trusted baseline exists but either mixed-suite coverage
-is unavailable, `coverage-incomparable` blocks rather than silently skipping a suite.
+a JS/TS suite is required. When the diff selects no language, even for a docs or workflow
+change, the gate looks for pytest files and a `package.json` naming Jest or Vitest in
+the reviewed commit. A trusted floor always adds its required languages. A project
+with no tests still fails. New mixed baselines keep separate Python and JS/TS floors.
+A material drop in either blocks. Existing baselines keep their values, including
+mixed baselines that apply one number to both languages.
 Install JS/TS dependencies first; missing/non-ignored dependencies, links or junctions
 out of `node_modules`, and staged links or junctions escaping the snapshot fail closed.
 This is local execution of

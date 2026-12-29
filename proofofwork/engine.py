@@ -102,6 +102,30 @@ def _execution_languages(diff: Diff) -> set[str]:
     return languages
 
 
+def _reviewed_languages(root: str, commit: str) -> set[str]:
+    """Discover built-in suites under the checked directory in the policy commit."""
+    from .core import pytest_config
+    from .core.gitdiff import _git, _test_discovery
+    from .core.js_scripts import UnknownScript
+    from .core.runner import _js_frameworks
+
+    prefix = _git(root, "rev-parse", "--show-prefix").strip()
+    paths = _git(root, "ls-tree", "-r", "--full-tree", "--name-only", "-z", commit).split("\0")
+    languages = set()
+    if (any(path.startswith(prefix) and _test_discovery(path) == "python" for path in paths)
+            or pytest_config.find(root, commit, paths, prefix)[2]):
+        languages.add("python")
+    if prefix + "package.json" in paths:
+        package = json.loads(_git(root, "show", f"{commit}:{prefix}package.json"))
+        try:
+            found = bool(_js_frameworks(None, package))
+        except UnknownScript:  # there is a suite, and running it will say what is unclear
+            found = True
+        if found:
+            languages.add("js")
+    return languages
+
+
 def _missing_test_evidence(tests: TestResult) -> bool:
     """Only a selected runner can leave an unknown outcome. Zero tests is conclusive."""
     return bool(tests.framework) and tests.passed is None
@@ -142,6 +166,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
            include_untracked, suites_file):
     from .core.detector import ALL_CHECKS, environment, policy
     from .core.gitdiff import GitError, _git, collect_diff
+    from .core.runner import python_environment
 
     root = os.path.abspath(root)
     if integrity_policy not in ("strict", "advisory"):
@@ -186,6 +211,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
 
     budget.checkpoint()
     execution_languages = _execution_languages(diff)
+    discover = not execution_languages
     findings: list[Finding] = list(extra_findings or ())
     tests = TestResult()
     existing_baseline = False
@@ -196,6 +222,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
     baseline_source = ""
     measured_base = None
     baseline_measurements = {}
+    python_environments = {}
     tool_error = ""
     if diff.diverged_paths:
         execution_allowed = False
@@ -216,6 +243,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
             if (baseline_metadata.get("metric") == METRIC
                     and families in (["python"], ["js"], ["js", "python"])):
                 execution_languages.update(families)
+                baseline_measurements = baseline_metadata.get("floors", {})
     except Exception as exc:  # noqa: BLE001 - policy capture failures cannot permit an opt-out
         if isinstance(exc, GitError):
             tool_error = str(exc)
@@ -257,10 +285,11 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
             root, staged=staged, policy_commit=diff.base_commit,
             candidate_commit=diff.candidate_commit,
             changed_paths=[path for f in diff.files for path in (f.path, f.old_path) if path])
+        if discover and not configured and run_tests and execution_allowed and diff.base_commit:
+            execution_languages.update(_reviewed_languages(root, diff.base_commit))
     except Exception as exc:  # noqa: BLE001 - config discovery failures cannot select fallback
-        if isinstance(exc, GitError):
-            tool_error = str(exc)
-        configured = True
+        tool_error = f"cannot discover reviewed suites: {exc}"
+        execution_allowed = False
         findings.append(Finding("suite-config-error", Severity.BLOCK, str(exc)))
     if configured:
         tests = TestResult(framework="configured", evidence="exit-code")
@@ -304,6 +333,8 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         try:
             from .core.detector.coverage_delta import coverage_identity, valid_coverage
             # Measure before candidate detectors/tests can alter dependencies or policy inputs.
+            if "python" in execution_languages:
+                python_environments["base"] = python_environment(base=True)
             measured_base = _measure_base(root, diff.base_commit, execution_languages)
             values = [measured_base.coverage]
             if "+" in measured_base.framework:
@@ -384,6 +415,11 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         from .core.runner import run_tests as _run
 
         try:
+            if "base" in python_environments:
+                python_environments["candidate"] = python_environment(base=False)
+                if python_environments["candidate"] != python_environments["base"]:
+                    raise SandboxError("Python environment differs between base and candidate; "
+                                       "use one provisioned environment with --test-python and rerun")
             coverage_args = {} if coverage_policy == "required" else {"collect_coverage": False}
             if staged:
                 with _snapshot(root, diff.candidate_commit, execution_languages,
@@ -421,7 +457,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
                     # during explicit bootstrap. The temporary floor is not yet trusted.
                     if update_baseline and not existing_baseline and complete:
                         bootstrap_coverage = min(values)
-                    if measured_base is not None:
+                    if baseline_measurements:
                         candidate_measurements = _coverage_measurements(tests)
                         for family, floor in baseline_measurements.items():
                             single = replace(tests, framework="pytest" if family == "python" else "jest",
@@ -485,9 +521,10 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
         budget.checkpoint()
         try:
             identity = coverage_identity(tests)
-            write_baseline(root, bootstrap_coverage, staged=staged, identity=identity)
+            baseline_measurements = _coverage_measurements(tests)
+            payload = write_baseline(root, bootstrap_coverage, staged=staged, identity=identity,
+                                     floors=baseline_measurements if len(identity) > 1 else None)
             path = baseline_path(root, staged=staged)
-            payload = {"coverage": bootstrap_coverage, "metric": METRIC, "languages": identity}
             bootstrapped = (path, os.stat(path).st_ino, payload)
             coverage_baseline = bootstrap_coverage
         except Exception as exc:  # noqa: BLE001 - bootstrap failures must fail closed
@@ -504,6 +541,7 @@ def _check(root, base_ref, staged, run_tests, run_mutation, use_judge, update_ba
                       coverage_baseline_source=baseline_source,
                       base_commit=diff.base_commit, tool_error=tool_error,
                       comparison_commit=diff.comparison_commit, candidate_commit=diff.candidate_commit,
+                      python_environments=python_environments,
                       coverage_baseline_measurements=baseline_measurements)
 
     try:  # a passing signed verdict requires a durable log record
@@ -580,6 +618,13 @@ def _walk(root, budget, label, limit, skip=()):
                 yield path, info
 
 
+def _dependency_input(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return (name.startswith("requirements") or name in {
+        "pyproject.toml", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", "setup.py", "setup.cfg",
+        "pdm.lock", ".python-version", "uv.toml"})
+
+
 def _check_base_dependencies(root: str, snapshot: str, languages: set[str], budget=None) -> None:
     """Refuse dependency reuse across changed inputs or unsupported workspace layouts.
 
@@ -589,9 +634,6 @@ def _check_base_dependencies(root: str, snapshot: str, languages: set[str], budg
     that declares a different dependency state.
     """
     names = set()
-    if "python" in languages:
-        names.update({"pyproject.toml", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock",
-                      "setup.py", "setup.cfg", "pdm.lock", ".python-version", "requirements.txt", "uv.toml"})
     if languages.intersection({"js", "ts"}):
         names.update({"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
                       "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock", "bun.lockb",
@@ -604,7 +646,7 @@ def _check_base_dependencies(root: str, snapshot: str, languages: set[str], budg
         size = lines = 0
         skip = {".git", "node_modules", ".venv", "venv", "__pycache__", ".proofofwork"}
         for path, _ in _walk(directory, budget, "dependency scan", _SNAPSHOT_FILES, skip):
-            if path.name in names or ("python" in languages and path.name.startswith("requirements")):
+            if path.name in names or ("python" in languages and _dependency_input(path.name)):
                 content = bytearray()
                 for chunk in regular_chunks(path):
                     budget.remaining()
@@ -626,10 +668,10 @@ def _check_base_dependencies(root: str, snapshot: str, languages: set[str], budg
         raise _DependencyUnavailable(f"cannot read dependency inputs: {exc}; "
                                      "check file types and permissions and retry") from exc
     if candidate != base:
-        raise ValueError("base dependency inputs differ from candidate; install and measure "
-                         "the reviewed base independently instead of reusing candidate dependencies")
+        raise ValueError("base dependency inputs differ from candidate; restore matching inputs "
+                         "or provision the reviewed base separately and commit a reviewed coverage baseline")
     if "python" in languages:
-        _validate_python_dependency_inputs(base)
+        _validate_python_dependency_inputs(base, root, snapshot)
     if languages.intersection({"js", "ts"}):
         package = json.loads(base.get("package.json", b"{}"))
         if (package.get("workspaces") or "pnpm-workspace.yaml" in base
@@ -644,31 +686,35 @@ def _check_base_dependencies(root: str, snapshot: str, languages: set[str], budg
             raise ValueError("frozen-base JS measurement requires a matching dependency lockfile")
 
 
-def _validate_python_dependency_inputs(found: dict[str, bytes]) -> None:
-    """Support static root uv projects and fixtures without declared dependencies.
-
-    This optional reuse mode cannot infer arbitrary manager/build behavior. Refuse
-    other declared layouts; callers can provision a reviewed baseline independently.
-    """
+def _validate_python_dependency_inputs(found: dict[str, bytes], root: str, snapshot: str) -> None:
+    """Allow static root inputs shared by both runs in a provisioned environment."""
     import re
     import tomllib
     from urllib.parse import urlsplit
 
-    # JS inputs are independently checked for mixed projects.
-    python_inputs = {name: value for name, value in found.items()
-                     if Path(name).name in {"pyproject.toml", "uv.lock", "poetry.lock", "Pipfile",
-                                            "Pipfile.lock", "setup.py", "setup.cfg", "pdm.lock",
-                                            ".python-version", "uv.toml"}
-                     or Path(name).name.startswith("requirements")}
-    if set(python_inputs) - {"pyproject.toml", "uv.lock", ".python-version"}:
-        raise ValueError("unsupported Python dependency layout requires independent base provisioning; "
-                         "reuse supports only a static root pyproject.toml with uv.lock")
+    python_inputs = {name: value for name, value in found.items() if _dependency_input(name)}
+    for name, content in python_inputs.items():
+        if name in {"pyproject.toml", "uv.lock", ".python-version"}:
+            continue
+        if not (name.startswith("requirements") and name.endswith(".txt") and "/" not in name):
+            raise ValueError("unsupported Python dependency layout requires independent base provisioning")
+        # Only registry requirements, their hashes and markers, and includes of another compared
+        # file. Options, paths and substitutions can depend on bytes outside the compared manifests.
+        for line in content.decode("utf-8-sig").replace("\r\n", "\n").replace("\\\n", " ").splitlines():
+            requirement = re.sub(r"\s--hash=sha256:[0-9a-f]{64}\b", "", line.partition("#")[0]).strip()
+            include = re.fullmatch(r"(?:-r|--requirement|-c|--constraint)[ =]\s*(?:\./)?(requirements[\w.-]*\.txt)", requirement)
+            if not requirement or include and include[1] != name and include[1] in python_inputs:
+                continue
+            requirement = requirement.partition(";")[0].strip()  # both runs use the same interpreter
+            match = re.fullmatch(r"([a-zA-Z0-9][\w.-]*)(?:\[[\w., -]+\])?"
+                                 r"(?:\s*(?:===?|[<>]=?|!=|~=)\s*[\w.*+!-]+\s*(?:,|$))*", requirement)
+            if (not match or match[1].lower().endswith((".tar", ".gz", ".bz2", ".xz", ".zip", ".whl"))
+                    or any(os.path.lexists(os.path.join(tree, requirement)) for tree in (root, snapshot))):
+                raise ValueError("local or unsupported requirements need independent base provisioning")
     if "pyproject.toml" not in python_inputs:
         if "uv.lock" in python_inputs:
             raise ValueError("uv.lock requires a matching static root pyproject.toml")
         return
-    if "uv.lock" not in python_inputs:
-        raise ValueError("Python dependency reuse requires matching root uv.lock")
     project = tomllib.loads(python_inputs["pyproject.toml"].decode("utf-8"))
     if set(project) - {"project", "build-system", "dependency-groups", "tool"}:
         raise ValueError("custom Python metadata requires independent base provisioning")
@@ -679,24 +725,25 @@ def _validate_python_dependency_inputs(found: dict[str, bytes]) -> None:
         return value
 
     metadata = project.get("project", {})
-    locked = tomllib.loads(python_inputs["uv.lock"].decode("utf-8"))
-    if type(locked.get("version")) is not int or locked["version"] != 1:
-        raise ValueError("unsupported uv lock version requires independent base provisioning")
-    for package in locked.get("package", []):
-        source = package.get("source", {})
-        # uv writes "virtual" for a project without a build system, which it never installs.
-        own_root = (source in ({"editable": "."}, {"virtual": "."}) and metadata.get("name")
-                    and re.sub(r"[-_.]+", "-", package.get("name", "")).lower()
-                    == re.sub(r"[-_.]+", "-", metadata["name"]).lower())
-        registry = (set(source) == {"registry"}
-                    and urlsplit(source["registry"]).scheme == "https")
-        if not own_root and not registry:
-            raise ValueError("unsupported/local uv lock source requires independent base provisioning")
-        artifacts = list(package.get("wheels", []))
-        if "sdist" in package:
-            artifacts.append(package["sdist"])
-        if any(urlsplit(artifact.get("url", "")).scheme != "https" for artifact in artifacts):
-            raise ValueError("local uv lock artifacts require independent base provisioning")
+    if "uv.lock" in python_inputs:
+        locked = tomllib.loads(python_inputs["uv.lock"].decode("utf-8"))
+        if type(locked.get("version")) is not int or locked["version"] != 1:
+            raise ValueError("unsupported uv lock version requires independent base provisioning")
+        for package in locked.get("package", []):
+            source = package.get("source", {})
+            # uv writes "virtual" for a project without a build system, which it never installs.
+            own_root = (source in ({"editable": "."}, {"virtual": "."}) and metadata.get("name")
+                        and re.sub(r"[-_.]+", "-", package.get("name", "")).lower()
+                        == re.sub(r"[-_.]+", "-", metadata["name"]).lower())
+            registry = (set(source) == {"registry"}
+                        and urlsplit(source["registry"]).scheme == "https")
+            if not own_root and not registry:
+                raise ValueError("unsupported/local uv lock source requires independent base provisioning")
+            artifacts = list(package.get("wheels", []))
+            if "sdist" in package:
+                artifacts.append(package["sdist"])
+            if any(urlsplit(artifact.get("url", "")).scheme != "https" for artifact in artifacts):
+                raise ValueError("local uv lock artifacts require independent base provisioning")
     if set(strings(metadata.get("dynamic", []))) & {"dependencies", "optional-dependencies"}:
         raise ValueError("dynamic Python dependencies require independent base provisioning")
     build = project.get("build-system", {})

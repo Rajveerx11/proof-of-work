@@ -66,6 +66,15 @@ def coverage_identity(tests: TestResult) -> list[str]:
     return sorted({"python" if f == "pytest" else "js" for f in frameworks})
 
 
+def _valid_floors(data: dict) -> bool:
+    if "floors" not in data:
+        return True  # Existing baselines use the scalar for every listed language.
+    floors = data["floors"]
+    return (isinstance(floors, dict) and bool(floors) and sorted(floors) == data.get("languages")
+            and all(valid_coverage(value) for value in floors.values())
+            and valid_coverage(data.get("coverage")) and min(floors.values()) == data["coverage"])
+
+
 def read_baseline_metadata(root: str, *, staged: bool = False,
                            base_ref: str | None = None, local_only: bool = False) -> dict | None:
     """None means absent or malformed. GitError means a committed baseline could not be read."""
@@ -82,7 +91,7 @@ def read_baseline_metadata(root: str, *, staged: bool = False,
             with open(baseline_path(root, staged=staged), encoding="utf-8") as f:
                 content = f.read()
         data = json.loads(content)
-        return data if isinstance(data, dict) else None
+        return data if isinstance(data, dict) and _valid_floors(data) else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -100,11 +109,18 @@ def valid_coverage(value: object) -> bool:
 
 
 def write_baseline(root: str, coverage: float, *, staged: bool = False,
-                   identity: list[str] | None = None) -> None:
+                   identity: list[str] | None = None, floors: dict[str, float] | None = None) -> dict:
     if not valid_coverage(coverage):
         raise ValueError("coverage must be a finite percentage between 0 and 100")
     if identity is not None and identity not in (["python"], ["js"], ["js", "python"]):
         raise ValueError("coverage identity must be a sorted supported language family list")
+    data = {"coverage": coverage}
+    if identity is not None:
+        data.update(metric=METRIC, languages=identity)
+    if floors is not None:
+        data["floors"] = floors
+        if not _valid_floors(data):
+            raise ValueError("coverage floors must match the languages and minimum coverage")
     path = baseline_path(root, staged=staged)
     directory = os.path.dirname(path)
     if os.path.islink(directory):
@@ -112,10 +128,8 @@ def write_baseline(root: str, coverage: float, *, staged: bool = False,
     os.makedirs(directory, exist_ok=True)
     # Exclusive creation: never replace even a malformed or concurrently created baseline.
     with open(path, "x", encoding="utf-8") as f:
-        data = {"coverage": coverage}
-        if identity is not None:
-            data.update(metric=METRIC, languages=identity)
         json.dump(data, f)
+    return data
 
 
 def coverage_findings(tests: TestResult, baseline: float | None, *,

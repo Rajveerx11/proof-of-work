@@ -249,8 +249,28 @@ def test_mixed_bootstrap_records_minimum_only_with_complete_passing_metrics(monk
         ran=True, passed=True, coverage=90, js_coverage=80, framework="pytest+vitest"))
     verdict = engine.check(str(tmp_path), update_baseline=True)
     assert verdict.passed, verdict.reasons
-    assert json.loads((tmp_path / ".proofofwork/baseline.json").read_text()) == payload(80, ["js", "python"])
+    assert json.loads((tmp_path / ".proofofwork/baseline.json").read_text()) == {
+        **payload(80, ["js", "python"]), "floors": {"python": 90, "js": 80}}
     assert verdict.coverage_baseline == 80 and verdict.coverage_status == "verified"
+
+
+def test_mixed_baseline_enforces_both_floors_or_its_single_number(monkeypatch, tmp_path):
+    repo(tmp_path, {**payload(80, ["js", "python"]), "floors": {"python": 90, "js": 80}})
+    path = tmp_path / ".proofofwork/baseline.json"
+
+    def check(python):
+        monkeypatch.setattr(runner, "run_tests", lambda *a, **k: TestResult(
+            ran=True, passed=True, coverage=python, js_coverage=80, framework="pytest+vitest"))
+        return engine.check(str(tmp_path))
+
+    assert check(90).passed
+    dropped = check(85)
+    assert not dropped.passed and "coverage-drop" in rules(dropped)
+    assert dropped.coverage_baseline_measurements == {"python": 90, "js": 80}
+    put(path, payload(80, ["js", "python"]))
+    before = path.read_bytes()
+    assert check(85).passed
+    assert path.read_bytes() == before
 
 
 def test_bootstrap_rollback_preserves_concurrently_changed_identity(monkeypatch, tmp_path):

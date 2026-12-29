@@ -36,10 +36,16 @@ A new reviewed baseline looks like:
 {"coverage":90,"metric":"project-lines-v1","languages":["python"]}
 ```
 
-Mixed suites keep separate Python/JS measurements, not an average. The scalar floor
-must be compared with each required family; bootstrap may record the minimum only
-when all required measurements are present/valid and all other checks pass. This is
-not independent per-suite history or changed-package suite selection.
+A new mixed baseline stores both floors and keeps their minimum for scalar readers.
+
+```json
+{"coverage":80,"metric":"project-lines-v1","languages":["js","python"],"floors":{"js":80,"python":95}}
+```
+
+The gate compares each language to its own floor. When present, `floors` must match
+the listed languages exactly and its minimum must equal `coverage`. Existing files
+without `floors` still apply `coverage` to every listed language. No automatic migration
+takes place.
 
 ## Invocation freshness and status
 
@@ -109,7 +115,7 @@ Bootstrap is rejected when `--base` selects an explicit non-HEAD comparison; mis
 reviewed floors cannot be certified using candidate measurements. Local bootstrap
 suppresses missing-baseline only when tests actually execute and
 pass, the measurement identity is supported, and **all** required metrics are finite
-valid percentages. Mixed bootstrap records the minimum, never an average. No existing
+valid percentages. Mixed bootstrap records both values and their minimum. No existing
 baseline or other blocker may be present. Writes are exclusive and include metric and
 languages. If logging fails, rollback removes only the unchanged identity-bearing file
 created by this invocation, not a replaced file or one with changed metadata. Review
@@ -192,19 +198,23 @@ or configured exit-code suites. Its native execution is trusted-local, not hosti
 code isolation. The base uses the launcher's installed Python dependencies and
 copied installed JS dependencies only when recognized dependency inputs match the
 frozen tree byte-for-byte, including uncommitted changes and nested manifests.
-Python reuse supports static root `pyproject.toml` plus a matching `uv.lock`, or
-fixtures without declared dependency manifests. Supported metadata includes PEP621
+Python reuse supports static root `pyproject.toml` with or without `uv.lock`, plain
+registry requirements in root `requirements*.txt` files (with markers, hashes and includes of each other) and projects without manifests.
+Provision the interpreter selected by `--test-python` (defaulting to the gate's Python)
+independently. Both runs must have the same interpreter version and installed
+distributions with versions. Missing or different identities return 3.
+Supported metadata includes PEP621
 project/optional dependencies, PEP735 groups and registry build requirements. Group
 includes are validated recursively; local helpers and missing/cyclic/ambiguous
 includes fail closed. Lock sources must be HTTPS registries or the project's own
 root package (`editable` or `virtual`); referenced lock artifacts must use HTTPS. Other editable,
 directory, path or local artifact entries require independent base provisioning.
-Requirements files, nested manifests, standalone `uv.toml`, custom manager settings,
+Pip options, local requirements, includes of anything but another root `requirements*.txt`, nested manifests, standalone `uv.toml`, custom manager settings,
 in-tree build backends and dynamic dependency declarations are unsupported in this
 optional mode. Changed inputs fail closed: provision the reviewed base independently
 and review a committed baseline before comparing that candidate.
-This check does not attest installed packages against their lockfile; launchers
-must provision their trusted environment from that lock with artifact verification.
+This check does not attest package contents or verify the installation against a lock.
+Launchers must verify the packages they provision.
 
 JS reuse additionally requires a matching root lockfile and rejects workspaces,
 nested packages and local-file dependency references. Copied internal relative `.bin` symlinks retain their targets;
@@ -231,7 +241,9 @@ manager inference is attempted. This bounded static-input check does not attest
 arbitrary build code or installed artifacts. Default stored-baseline checks are
 unchanged.
 
-When a valid captured trusted floor declares supported language families, those
+When the diff selects no language, the gate looks in the reviewed policy commit for
+pytest files and a root `package.json` naming Jest or Vitest. When a valid captured
+trusted floor declares supported language families, those
 families remain required even for docs/workflow-only changes. They augment, never
 replace, diff-selected families. Missing/legacy/wrong-metric baselines are not
 repaired or relabeled by suite selection. Adding a different language still keeps

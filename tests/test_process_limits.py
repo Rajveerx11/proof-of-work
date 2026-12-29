@@ -272,6 +272,7 @@ def test_expiry_during_signing_cannot_commit_a_pass(tmp_path, monkeypatch):
 def test_no_test_ran_is_a_failed_verdict(tmp_path, capsys, scenario, measure_base):
     repo(tmp_path)
     if scenario == "docs":
+        git(tmp_path, "rm", "test_app.py")
         git(tmp_path, "commit", "-qm", "clean source tree")
         (tmp_path / "README.md").write_text("Documentation change")
         git(tmp_path, "add", "README.md")
@@ -360,7 +361,7 @@ def test_git_commands_use_remaining_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(gitdiff, "_run_git", capture)
     with budget.limit(10):
         gitdiff.collect_diff(str(tmp_path))
-    assert len(limits) > 1 and 0 < limits[-1] < limits[0] <= 10
+    assert len(limits) > 1 and 0 < limits[-1] < limits[0] <= 10 + 1e-9  # the clock is a rounded float
 
 
 @pytest.mark.parametrize("failure", [queue.Empty(), subprocess.TimeoutExpired("git", 1)])

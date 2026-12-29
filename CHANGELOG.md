@@ -13,6 +13,12 @@ the installed Git commit as well as the package version.
 - [Integrity checks](docs/integrity-policy.md) for changes outside the tests. Strict mode blocks required
   CI commands that are dropped, filtered or made optional, lower effective coverage floors, new coverage
   exclusions for product code, and new product branches that behave differently under test.
+- First-run base coverage accepts a provisioned Python environment without `uv.lock` for
+  identical static dependency and build inputs, including `requirements*.txt`. JSON and
+  signed evidence record both Python environments. A mismatch returns 3.
+- Newly bootstrapped mixed baselines enforce separate Python and JS/TS coverage floors.
+  Existing mixed baselines with one number still apply it to both languages.
+
 - The GitHub Action installs the gate in its own environment and runs the tests with the project's
   Python (`python` input, 3.9 or later). It also accepts `merge_group` events, a `base` and a
   `working-directory` input, and reports the exit code as an output. Before, it installed
@@ -66,6 +72,11 @@ the installed Git commit as well as the package version.
 
 - A configured suite whose tool is a mise or Volta shim says so and how to fix it. The gate used to start the
   version manager instead of the tool, which failed without a reason.
+- Changes that select no language now run the built-in suites found in the reviewed
+  commit, even without a baseline. A project with no tests still fails.
+- Required coverage rejects reports with missing or impossible file counts or file
+  counts that disagree with project totals. Incomplete evidence returns 3.
+
 - The Git hook no longer hands Git's own variables, such as `GIT_DIR` and `GIT_INDEX_FILE`, to the
   project's tests. In a linked worktree, a test suite that runs `git commit` used to commit to the real
   repository, which started the hook again without end.

@@ -35,6 +35,7 @@ def build_envelope(subject: str, verdict: Verdict) -> dict:
             "tests_passed": verdict.tests.passed,
             "coverage_policy": verdict.coverage_policy,
             "coverage_baseline_source": verdict.coverage_baseline_source,
+            "python_environments": verdict.python_environments,
             "coverage_baseline_measurements": {
                 family: value if valid_coverage(value) else None
                 for family, value in verdict.coverage_baseline_measurements.items()
