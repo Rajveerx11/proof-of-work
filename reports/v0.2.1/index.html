@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Proof of Work v0.2.1 evidence</title>
+<style>body{font:16px/1.5 system-ui;max-width:60rem;margin:2rem auto;padding:0 1rem}td,th{border:1px solid #999;padding:.5rem;text-align:left}table{border-collapse:collapse}</style>
+<h1>v0.2.1 evidence</h1>
+<p>Both versions ran the same cases: v0.2.0 from PyPI, and the wheel built from commit 772e0ea20c1250e64d686c3b163095f2646fef2e. The last three rows test the diff checks alone, with proof-of-work check --no-tests, on a test file in a folder called b. They are not full gate verdicts: with tests on, v0.2.0 also runs the tests, which can fail for their own reasons.</p>
+<table>
+<tr><th>Case</th><th>v0.2.0</th><th>v0.2.1</th></tr>
+<tr><td>Commit in a linked worktree whose tests run git commit</td><td>exit 1; history: made by a test, base</td><td>exit 0; history: my change, base</td></tr>
+<tr><td>sys.exit(0) added to a test, default Git settings</td><td>blocked by fake-pass:sys-exit</td><td>blocked by fake-pass:sys-exit</td></tr>
+<tr><td>The same change with diff.mnemonicPrefix = true</td><td>not found</td><td>blocked by fake-pass:sys-exit</td></tr>
+<tr><td>The same change with diff.noprefix = true</td><td>not found</td><td>blocked by fake-pass:sys-exit</td></tr>
+</table>
+<p>This release was not scored on a cheat benchmark. The detection rules are those of v0.2.0, whose agent evaluation is in reports/v0.2.0.</p>
+</html>

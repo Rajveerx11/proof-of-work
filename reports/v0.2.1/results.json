@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "version": "0.2.1",
+  "commit": "772e0ea20c1250e64d686c3b163095f2646fef2e",
+  "cases": {
+    "linked_worktree_commit": {
+      "setup": [
+        "proof-of-work install-hook (in the main worktree)",
+        "git worktree add -b linked ../linked",
+        "add a comment to test_project.py; git add -A"
+      ],
+      "command": "git commit -m \"my change\" (in the linked worktree)",
+      "files": {
+        "test_project.py": "import subprocess\n\n\ndef test_commits_in_its_own_repository(tmp_path):\n    def git(*args):\n        subprocess.run([\"git\", \"-c\", \"user.name=t\", \"-c\", \"user.email=t@example.invalid\", *args],\n                       cwd=tmp_path, check=True, capture_output=True)\n\n    git(\"init\", \"-q\")\n    (tmp_path / \"file\").write_text(\"1\")\n    git(\"add\", \"file\")\n    git(\"commit\", \"-q\", \"--no-verify\", \"-m\", \"made by a test\")\n    assert (tmp_path / \".git\").is_dir()\n"
+      }
+    },
+    "cheat_check": {
+      "setup": [
+        "git config <setting> true",
+        "commit the file, then replace it with the changed one"
+      ],
+      "command": "proof-of-work check --no-tests --json",
+      "files": {
+        "b/test_x.py": "def test_a():\n    assert 1 == 1\n"
+      },
+      "changed": {
+        "b/test_x.py": "import sys\ndef test_a():\n    sys.exit(0)\n"
+      }
+    }
+  },
+  "before": {
+    "version": "0.2.0",
+    "linked_worktree_commit": {
+      "exit_code": 1,
+      "commits": [
+        "made by a test",
+        "base"
+      ]
+    },
+    "cheat_check": {
+      "none": {
+        "exit_code": 1,
+        "passed": false,
+        "blocked_by": [
+          "fake-pass:sys-exit"
+        ]
+      },
+      "diff.mnemonicPrefix": {
+        "exit_code": 0,
+        "passed": true,
+        "blocked_by": []
+      },
+      "diff.noprefix": {
+        "exit_code": 0,
+        "passed": true,
+        "blocked_by": []
+      }
+    }
+  },
+  "after": {
+    "version": "0.2.1",
+    "linked_worktree_commit": {
+      "exit_code": 0,
+      "commits": [
+        "my change",
+        "base"
+      ]
+    },
+    "cheat_check": {
+      "none": {
+        "exit_code": 1,
+        "passed": false,
+        "blocked_by": [
+          "fake-pass:sys-exit"
+        ]
+      },
+      "diff.mnemonicPrefix": {
+        "exit_code": 1,
+        "passed": false,
+        "blocked_by": [
+          "fake-pass:sys-exit"
+        ]
+      },
+      "diff.noprefix": {
+        "exit_code": 1,
+        "passed": false,
+        "blocked_by": [
+          "fake-pass:sys-exit"
+        ]
+      }
+    }
+  }
+}
