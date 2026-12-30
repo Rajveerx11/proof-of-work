@@ -2,63 +2,121 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [release-0.2]
   pull_request:
+  workflow_call:
 
-# a newer push to the same ref cancels the in-flight run
+permissions:
+  contents: read
+
+# Reuse this workflow for releases without cancelling an in-flight tag validation.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   test:
     name: test · py${{ matrix.python }} · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Windows is the supported developer platform; keep Linux coverage for packaging.
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Set up uv + Python ${{ matrix.python }}
         uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - name: Install (with dev extra)
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
       - name: Run tests
-        run: uv run pytest -q
-      # Future (v2): add a Node matrix here once the JS/TS runner path is exercised
-      # end-to-end (vitest/jest), and a mutmut smoke pass on a fixture repo.
+        run: uv run --frozen pytest -q
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
       - name: Install locked lint tooling
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
       - name: Ruff
-        run: uv run ruff check .
+        run: uv run --frozen ruff check .
 
   report:
     name: static HTML report artifact
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - name: Install
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
       - name: Generate empty-history report
-        run: uv run proof-of-work eval report --format html --output report.html
+        run: uv run --frozen proof-of-work eval report --format html --output report.html
       - name: Upload static report
         uses: actions/upload-artifact@v7
         with:
           name: proof-of-work-eval-report
           path: report.html
+          if-no-files-found: error
+
+  package:
+    name: build and validate distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"   # pin for reproducible builds
+      - name: Build sdist + wheel
+        run: uv build
+      - name: Install each one outside the checkout and judge a real change
+        run: |
+          version="$(uv version --short)"
+          for dist in dist/*.whl dist/*.tar.gz; do
+            work="$(mktemp -d)"
+            uv venv --quiet --python 3.12 "$work/venv"
+            uv pip install --quiet --python "$work/venv/bin/python" "$dist" pytest
+            (
+              cd "$work"
+              export PATH="$work/venv/bin:$PATH"
+              test "$(python -I -c 'import proofofwork; print(proofofwork.__version__)')" = "$version"
+              git init --quiet project && cd project
+              git config user.name fixture && git config user.email fixture@example.invalid
+              printf 'def test_a():\n    assert 1 + 1 == 2\n' > test_a.py
+              git add -A && git commit --quiet -m base
+              printf '\n# reviewed\n' >> test_a.py
+              proof-of-work check --json > verdict.json
+              # Without pytest the gate would pass too, but then no test ran.
+              jq -e '.passed == true and .tests.ran == true and .tests.passed == true' verdict.json
+              printf 'import sys\n\n\ndef test_a():\n    sys.exit(0)\n' > test_a.py
+              code=0; proof-of-work check --no-tests > out.txt || code=$?
+              cat out.txt; test "$code" = 1; grep -qF 'fake-pass:sys-exit' out.txt
+            )
+          done
+      # Release publishes these exact tested distributions.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
           if-no-files-found: error

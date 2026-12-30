@@ -6,12 +6,17 @@ name: Self-check (dogfood)
 on:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0   # need the base commit in history to diff against it
       - uses: astral-sh/setup-uv@v7
         with:
@@ -20,6 +25,8 @@ jobs:
       # not just scan the diff. (uv sync, not --system: the runner's system
       # Python is PEP-668 externally-managed.)
       - name: Install (with dev extra)
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
       - name: Gate this PR's diff against its base
-        run: uv run proof-of-work check --base "${{ github.event.pull_request.base.sha }}"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: uv run --frozen proof-of-work check --base "$BASE"
