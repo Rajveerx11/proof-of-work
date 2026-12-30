@@ -167,6 +167,28 @@ def test_collect_diff_roundtrip(tmp_path):
     assert "    return 1" in by_path["app.py"].removed
 
 
+@pytest.mark.parametrize("setting", ["diff.mnemonicPrefix", "diff.noprefix"])
+def test_personal_diff_prefixes_do_not_hide_a_change(tmp_path, setting):
+    def run(*a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], cwd=tmp_path,
+                       check=True, capture_output=True)
+    run("init", "-q")
+    run("config", setting, "true")
+    (tmp_path / "b").mkdir()  # a real directory must survive the removal of the patch prefix
+    for name in ("test_app.py", "b/test_app.py"):
+        (tmp_path / name).write_text("def test_f():\n    assert f() == 1\n")
+    run("add", "-A")
+    run("commit", "-qm", "init")
+    for name in ("test_app.py", "b/test_app.py"):
+        (tmp_path / name).write_text("def test_f():\n    assert f() == 2\n")
+
+    files = {f.path: f for f in collect_diff(str(tmp_path), "HEAD").files}
+
+    assert set(files) == {"test_app.py", "b/test_app.py"}
+    for file in files.values():
+        assert (file.added, file.removed) == (["    assert f() == 2"], ["    assert f() == 1"])
+
+
 def test_collect_diff_empty_on_non_repo(tmp_path):
     # graceful degradation: not a git repo -> empty diff, no crash
     assert collect_diff(str(tmp_path), "HEAD").files == []

@@ -97,7 +97,7 @@ Three surfaces, one engine. The **exit code is the contract** (`0` pass, `1` fai
 - **GitHub Action:** the composite action at `proofofwork/interfaces/`:
 
   ```yaml
-  - uses: Rajveerx11/proof-of-work/proofofwork/interfaces@v0.2.0
+  - uses: Rajveerx11/proof-of-work/proofofwork/interfaces@v0.2.1
     with:
       mutation: "false"   # optional: also run mutation testing (slower)
   ```

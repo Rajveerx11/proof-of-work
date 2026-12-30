@@ -2,6 +2,15 @@
 
 All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1] - 2026-12-30
+
+### Fixed
+
+- The Git hook no longer passes Git's own variables on to your tests. In a linked worktree, tests that ran
+  `git commit` committed to your real repository, and each commit started the hook again.
+- With `diff.mnemonicPrefix` or `diff.noprefix` in your Git configuration, checks that read the changed lines
+  could miss them. Deleted tests were still found. The gate now reads the same diff whatever those settings are.
+
 ## [0.2.0] - 2026-08-03
 
 ### Added

@@ -146,6 +146,9 @@ def collect_diff(root: str, base_ref: str = "HEAD", *, staged: bool = False) -> 
         root,
         "diff",
         "--unified=0",
+        # diff.mnemonicPrefix changes these, and then no hunk matches a path from --name-status.
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "--no-color",
         "--text",
         "--no-ext-diff",
